@@ -1,0 +1,26 @@
+// Items start with the icon instead of a bullet (Icon::render_item()). The icon is 1.25em high in the item text color
+// (width from its viewBox),
+// centred on the first line; the gaps come from the spacing presets.
+.wp-block-leitvia-icon-list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--wp--preset--spacing--xs, 0.5rem);
+	padding-inline-start: 0;
+	list-style: none;
+}
+
+// overflow-wrap anywhere: a long word or address in the text breaks inside the item; break-word alone would keep the
+// item as wide as the word (flex item) and widen the page at 320 px.
+.wp-block-leitvia-icon-list-item {
+	overflow-wrap: anywhere;
+	display: flex;
+	gap: var(--wp--preset--spacing--xs, 0.5rem);
+	align-items: flex-start;
+
+	.leitvia-icon {
+		inline-size: auto;
+		block-size: 1.25em;
+		flex-shrink: 0;
+		margin-block-start: calc((1lh - 1.25em) / 2);
+	}
+}

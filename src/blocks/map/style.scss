@@ -1,0 +1,77 @@
+// The placeholder and the map share one reserved box, its ratio from the height setting. Content that needs more
+// room (the placeholder on a narrow screen) grows the box instead of overflowing.
+$heights: (
+	"small": "21 / 9",
+	"medium": "16 / 9",
+	"large": "4 / 3",
+);
+
+@each $name, $ratio in $heights {
+	.wp-block-leitvia-map.is-height-#{$name} {
+		.leitvia-consent__placeholder,
+		.wp-block-leitvia-map__canvas {
+			aspect-ratio: #{$ratio};
+		}
+	}
+}
+
+.wp-block-leitvia-map__canvas {
+	inline-size: 100%;
+	border: 1px solid var(--wp--preset--color--stroke, currentcolor);
+
+	&:focus-visible {
+		outline: 0.125rem solid var(--wp--preset--color--focus, currentcolor);
+		outline-offset: 0.125rem;
+	}
+}
+
+.wp-block-leitvia-map__attribution {
+	margin-block: var(--wp--preset--spacing--xxs, 0.25rem) 0;
+	font-size: var(--wp--preset--font-size--meta, 0.875rem);
+}
+
+.wp-block-leitvia-map__marker {
+	box-sizing: border-box;
+	border: 0.1875rem solid var(--wp--preset--color--surface, Canvas);
+	border-radius: 50%;
+	background: var(--wp--preset--color--accent, currentcolor);
+
+	&:focus-visible {
+		outline: 0.125rem solid var(--wp--preset--color--focus, currentcolor);
+		outline-offset: 0.125rem;
+	}
+}
+
+// A long place name or address breaks inside its item at 320 px (overflow-wrap anywhere; the grid item would otherwise
+// grow with the word).
+.wp-block-leitvia-map__places {
+	overflow-wrap: anywhere;
+	display: grid;
+	gap: var(--wp--preset--spacing--s, 1rem);
+	padding-inline-start: 0;
+	list-style: none;
+
+	li {
+		display: flex;
+		flex-direction: column;
+		gap: var(--wp--preset--spacing--xxs, 0.25rem);
+	}
+}
+
+// Leaflet sizes the popup to its content: without a minimum a title and address wrap word by word and the theme
+// hyphenates them in the middle of a word. Long codes without spaces (a plus code) still break instead of overflowing.
+.wp-block-leitvia-map .leaflet-popup-content {
+	min-inline-size: min(18rem, 80vw);
+	max-inline-size: min(24rem, 80vw);
+	hyphens: manual;
+	overflow-wrap: break-word;
+
+	p {
+		margin-block: 0 var(--wp--preset--spacing--xxs, 0.25rem);
+		hyphens: manual;
+
+		&:last-child {
+			margin-block-end: 0;
+		}
+	}
+}

@@ -1,0 +1,8 @@
+{
+	"example": "<!-- wp:leitvia/counter -->\n<div class=\"wp-block-leitvia-counter\"><p class=\"wp-block-leitvia-counter__number\"><span class=\"wp-block-leitvia-counter__prefix\">€</span><span class=\"wp-block-leitvia-counter__value\" style=\"min-inline-size:4ch\">1250</span><span class=\"wp-block-leitvia-counter__suffix\">+</span></p><p class=\"wp-block-leitvia-counter__label\">Invested in the region</p></div>\n<!-- /wp:leitvia/counter -->",
+	"usage": {
+		"useWhen": "Three or four key figures with a short label, such as projects delivered or years in business.",
+		"avoidWhen": "Figures that need explanation or exact values in tables; use text or the comparison table.",
+		"a11y": "The final value is in the markup; the count-up is decorative and skipped with reduced motion. The label must say what the number means."
+	}
+}

@@ -1,0 +1,1 @@
+import{store as e}from"@wordpress/interactivity";e("leitvia/spotlight",{actions:{toggle(e){const t=e.target;t.open&&t.closest(".wp-block-leitvia-spotlight").querySelectorAll("details[open]").forEach(e=>{e!==t&&(e.open=!1)})},keydown(e){const t=e.target.closest("details[open]");"Escape"===e.key&&t&&(t.open=!1,t.querySelector("summary").focus(),e.preventDefault())}}});

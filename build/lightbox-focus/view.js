@@ -1,0 +1,1 @@
+document.addEventListener("keydown",e=>{const t=document.querySelector(".wp-lightbox-overlay.active");if("Tab"!==e.key||!t)return;const n=[...t.querySelectorAll("button")].filter(e=>!e.hidden),o=e.shiftKey?n[0]:n.at(-1),a=t.ownerDocument.activeElement;!n.length||a!==o&&t.contains(a)||(e.preventDefault(),e.stopImmediatePropagation(),(e.shiftKey?n.at(-1):n[0]).focus())},!0);

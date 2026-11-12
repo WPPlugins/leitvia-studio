@@ -1,0 +1,804 @@
+<?php
+/**
+ * Read abilities for the design system: contract, tokens, patterns, content model and block catalog.
+ *
+ * @package LeitviaStudio
+ */
+
+namespace LeitviaStudio\Gateway\Abilities;
+
+use LeitviaStudio\Gateway;
+use LeitviaStudio\Lab\Status;
+use LeitviaStudio\Lab\Usage_Index;
+use LeitviaStudio\Model\Bindings;
+use LeitviaStudio\Model\Model;
+use LeitviaStudio\Tokens\Compiler;
+use LeitviaStudio\Tokens\Contrast;
+use LeitviaStudio\Tokens\Dtcg;
+use LeitviaStudio\Tokens\Set_Preview;
+use LeitviaStudio\Tokens\Token_Sets;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Abilities leitvia/get-contract, leitvia/get-tokens, leitvia/preview-token-set, leitvia/list-patterns,
+ * leitvia/get-pattern, leitvia/get-content-model and leitvia/list-blocks: what only Leitvia knows, read from the existing classes.
+ */
+final class Read_Design {
+
+	public const MAX_PER_PAGE = 50;
+
+	public const MAX_USAGE = 20;
+
+	/**
+	 * Contract keys left out of get-contract; list-patterns returns the patterns.
+	 */
+	private const CONTRACT_SKIP = array( '$comment', 'patterns', 'studioPatterns', 'addonPatterns' );
+
+	/**
+	 * Registers the abilities. Runs on leitvia_studio_init.
+	 */
+	public static function register(): void {
+		$string  = array( 'type' => 'string' );
+		$objects = array(
+			'type'  => 'array',
+			'items' => array( 'type' => 'object' ),
+		);
+		$none    = array(
+			'type'                 => 'object',
+			'properties'           => array(),
+			'additionalProperties' => false,
+			'default'              => (object) array(),
+		);
+		$slug    = array(
+			'type'        => 'string',
+			'maxLength'   => 100,
+			'description' => __( 'Filter by this value of the composition metadata.', 'leitvia-studio' ),
+		);
+
+		Gateway\Abilities::read(
+			'leitvia/get-contract',
+			__( 'Get contract', 'leitvia-studio' ),
+			__( 'Returns the site this connection works on (address, REST base, name, language, whether it is part of a multisite network) and the design contract of the active theme: version, rules, color roles, contrast pairs, composition rules, page frames, template parts, templates, block styles and style variations, plus the base hashes of template parts, templates and navigation menus. Compare site.url with the address of your task before the first write. Patterns come from list-patterns, blocks from list-blocks.', 'leitvia-studio' ),
+			$none,
+			array(
+				'type'       => 'object',
+				'required'   => array( 'site', 'version', 'contract' ),
+				'properties' => array(
+					'site'     => array(
+						'type'       => 'object',
+						'required'   => array( 'url', 'rest', 'name', 'language', 'multisite' ),
+						'properties' => array(
+							'url'       => $string,
+							'rest'      => $string,
+							'name'      => $string,
+							'language'  => $string,
+							'multisite' => array( 'type' => 'boolean' ),
+						),
+					),
+					'version'  => $string,
+					'contract' => array(
+						'type'       => 'object',
+						'properties' => array(
+							'rules'            => array( 'type' => 'array' ),
+							'roles'            => array( 'type' => 'object' ),
+							'pairs'            => $objects,
+							'compositionRules' => array( 'type' => 'object' ),
+							'pageFrames'       => $objects,
+							'templateParts'    => $objects,
+							'templates'        => $objects,
+							'blockStyles'      => $objects,
+							'variations'       => $objects,
+							'coreAliases'      => array(
+								'type'        => 'object',
+								'description' => __( 'Core preset slugs the theme maps to its roles, by preset type (color, spacing, font-size, font-family, shadow, border-radius): alias => role. Content is rewritten to the role on save; write the role.', 'leitvia-studio' ),
+							),
+						),
+					),
+					'hashes'   => array(
+						'type'        => 'object',
+						'description' => __( 'Base hashes: templateParts and templates by name and slug for leitvia/update-template-part and leitvia/update-template (empty while only the file of the theme exists), navigation with id and hash per published menu, newest first, for leitvia/update-navigation.', 'leitvia-studio' ),
+						'properties'  => array(
+							'templateParts' => array( 'type' => 'object' ),
+							'templates'     => array( 'type' => 'object' ),
+							'navigation'    => $objects,
+						),
+					),
+				),
+			),
+			static fn() => self::contract()
+		);
+
+		Gateway\Abilities::read(
+			'leitvia/get-tokens',
+			__( 'Get tokens', 'leitvia-studio' ),
+			__( 'Returns the active design tokens as a DTCG document (of the active token set, else of the current global styles), the token sets with their status, the active style variations, whether the global styles drifted from the active set, the contrast findings of the current palette and the hash of the global styles, the base_hash of leitvia/activate-token-set and leitvia/set-variation.', 'leitvia-studio' ),
+			$none,
+			array(
+				'type'       => 'object',
+				'required'   => array( 'active', 'source', 'document', 'sets', 'variations', 'drift', 'contrast', 'hash' ),
+				'properties' => array(
+					'active'     => array( 'type' => 'integer' ),
+					'source'     => array(
+						'type' => 'string',
+						'enum' => array( 'set', 'global_styles' ),
+					),
+					'document'   => array( 'type' => 'object' ),
+					'sets'       => array(
+						'type'  => 'array',
+						'items' => array(
+							'type'       => 'object',
+							'properties' => array(
+								'id'       => array( 'type' => 'integer' ),
+								'title'    => $string,
+								'status'   => array(
+									'type' => 'string',
+									'enum' => array( 'active', 'inactive' ),
+								),
+								'modified' => $string,
+							),
+						),
+					),
+					'variations' => array(
+						'type'  => 'array',
+						'items' => $string,
+					),
+					'drift'      => array( 'type' => 'boolean' ),
+					'contrast'   => $objects,
+					'hash'       => array(
+						'type'        => 'string',
+						'description' => __( 'Hash of the global styles; empty while the theme has none saved.', 'leitvia-studio' ),
+					),
+				),
+			),
+			static fn() => self::tokens()
+		);
+		Gateway\Abilities::read(
+			'leitvia/preview-token-set',
+			__( 'Preview token set', 'leitvia-studio' ),
+			__( 'Returns a signed address that shows the site with a token set, for that request only. The page looks as the activation of the set would make it (colors, fonts, sizes, widths); nothing changes for visitors and nothing is saved. Open it in a browser or screenshot tool without signing in; it expires after an hour, carries noindex and is not cached. Compare style variants this way instead of activating them. The set ID comes from leitvia/get-tokens or leitvia/create-token-set; path is an address of this site such as /about/, the front page when empty.', 'leitvia-studio' ),
+			array(
+				'type'                 => 'object',
+				'properties'           => array(
+					'set'  => array(
+						'type'        => 'integer',
+						'minimum'     => 1,
+						'description' => __( 'Token set ID from the sets of leitvia/get-tokens or from leitvia/create-token-set.', 'leitvia-studio' ),
+					),
+					'path' => array(
+						'type'      => 'string',
+						'maxLength' => 2000,
+						'pattern'   => '^/',
+					),
+				),
+				'required'             => array( 'set' ),
+				'additionalProperties' => false,
+			),
+			array(
+				'type'       => 'object',
+				'required'   => array( 'url', 'expires' ),
+				'properties' => array(
+					'url'     => $string,
+					'expires' => $string,
+				),
+			),
+			array( self::class, 'preview_token_set' ),
+			false,
+			static fn(): bool => Gateway\Abilities::can_use() && current_user_can( 'edit_theme_options' )
+		);
+
+		Gateway\Abilities::read(
+			'leitvia/list-patterns',
+			__( 'List patterns', 'leitvia-studio' ),
+			/* translators: %s: product name */
+			sprintf( __( 'Lists the patterns of the theme, of %s and of its add-ons (source addon) with composition metadata, image slots, when to use and avoid them, lab status and the replacement of deprecated ones, followed by the Lab patterns (slug block:<ID>, source lab) with their lab status, version and document hash, and the composition of the theme pattern they vary. Only approved Lab patterns count as known in check-composition. Filter by role, tone, layout or category; at most 50 per page. Markup and usage come from get-pattern.', 'leitvia-studio' ), leitvia_studio_brand()['name'] ),
+			array(
+				'type'                 => 'object',
+				'properties'           => array(
+					'role'     => $slug,
+					'tone'     => $slug,
+					'layout'   => $slug,
+					'category' => array(
+						'type'        => 'string',
+						'maxLength'   => 100,
+						'description' => __( 'Filter by pattern category.', 'leitvia-studio' ),
+					),
+					'page'     => array(
+						'type'    => 'integer',
+						'minimum' => 1,
+						'default' => 1,
+					),
+					'per_page' => array(
+						'type'    => 'integer',
+						'minimum' => 1,
+						'maximum' => self::MAX_PER_PAGE,
+						'default' => 20,
+					),
+				),
+				'additionalProperties' => false,
+				'default'              => (object) array(),
+			),
+			array(
+				'type'       => 'object',
+				'required'   => array( 'items', 'total', 'pages' ),
+				'properties' => array(
+					'items' => $objects,
+					'total' => array( 'type' => 'integer' ),
+					'pages' => array( 'type' => 'integer' ),
+				),
+			),
+			static fn( $input ) => self::list_patterns( is_array( $input ) ? $input : array() )
+		);
+
+		Gateway\Abilities::read(
+			'leitvia/get-pattern',
+			__( 'Get pattern', 'leitvia-studio' ),
+			/* translators: %s: product name */
+			sprintf( __( 'Returns one pattern of the theme or of %s with its markup, metadata and the first 20 posts and templates that use it (more is true when there are further ones). Template patterns come with their templateTypes.', 'leitvia-studio' ), leitvia_studio_brand()['name'] ),
+			array(
+				'type'                 => 'object',
+				'properties'           => array(
+					'slug' => array(
+						'type'        => 'string',
+						'minLength'   => 1,
+						'maxLength'   => 200,
+						'description' => __( 'Pattern slug from list-patterns, for example leitvia/hero-split-image, or block:<ID> for a Lab pattern.', 'leitvia-studio' ),
+					),
+				),
+				'required'             => array( 'slug' ),
+				'additionalProperties' => false,
+			),
+			array(
+				'type'       => 'object',
+				'required'   => array( 'slug', 'content', 'usage' ),
+				'properties' => array(
+					'slug'    => $string,
+					'content' => $string,
+					'usage'   => array(
+						'type'       => 'object',
+						'properties' => array(
+							'items' => $objects,
+							'more'  => array( 'type' => 'boolean' ),
+						),
+					),
+				),
+			),
+			static fn( $input ) => self::pattern( (string) ( $input['slug'] ?? '' ) )
+		);
+
+		$names = array(
+			'type'  => 'array',
+			'items' => $string,
+		);
+		Gateway\Abilities::read(
+			'leitvia/get-content-model',
+			__( 'Get content model', 'leitvia-studio' ),
+			__( 'Returns the content model declaration: post types, taxonomies, fields, relations and site settings with their definitions, never content. valid is false when the declaration fails the schema and nothing of it is registered. hash is the base_hash of leitvia/define-content-type. bindings names the sources that show fields, relations and bindable settings in blocks (metadata.bindings) and the attributes WordPress binds per block; settings_values and settings_hash are the values of the bindable settings and the base_hash of leitvia/update-site-values.', 'leitvia-studio' ),
+			$none,
+			array(
+				'type'       => 'object',
+				'required'   => array( 'declaration', 'valid', 'error', 'hash', 'bindings', 'settings_values', 'settings_hash' ),
+				'properties' => array(
+					'declaration'     => array(
+						'type'        => 'object',
+						'description' => __( 'Content model declaration as leitvia/define-content-type takes it.', 'leitvia-studio' ),
+					),
+					'valid'           => array(
+						'type'        => 'boolean',
+						'description' => __( 'Whether the declaration passes the schema; nothing of an invalid one is registered.', 'leitvia-studio' ),
+					),
+					'error'           => $string + array( 'description' => __( 'Why the declaration fails the schema, empty when it is valid.', 'leitvia-studio' ) ),
+					'hash'            => $string + array( 'description' => __( 'Hash of the declaration, the base_hash of leitvia/define-content-type.', 'leitvia-studio' ) ),
+					'bindings'        => array(
+						'type'        => 'object',
+						'description' => __( 'How blocks show values of the content model: metadata.bindings.<attribute> = {"source": …, "args": {…}} on a block of attributes.', 'leitvia-studio' ),
+						'required'    => array( 'sources', 'attributes' ),
+						'properties'  => array(
+							'sources'    => array(
+								'type'        => 'array',
+								'description' => __( 'Registered binding sources with their arguments. leitvia/meta and leitvia/relation read the entry of the page, of its template or of the post template of a query; pages and posts have no fields. Abilities insert patterns as copies, so core/pattern-overrides never applies to what they write.', 'leitvia-studio' ),
+								'items'       => array(
+									'type'       => 'object',
+									'required'   => array( 'name', 'label', 'args' ),
+									'properties' => array(
+										'name'  => $string + array( 'description' => __( 'Source name for metadata.bindings.', 'leitvia-studio' ) ),
+										'label' => $string + array( 'description' => __( 'Label of the source.', 'leitvia-studio' ) ),
+										'args'  => array(
+											'type'        => 'object',
+											'description' => __( 'Arguments of the source by name, each with what it does; empty when the source does not say.', 'leitvia-studio' ),
+											'additionalProperties' => $string,
+										),
+									),
+								),
+							),
+							'attributes' => array(
+								'type'                 => 'object',
+								'description'          => __( 'Attributes a binding sets, by block name, from the running WordPress; core/list content is Leitvia: one list item per line of a textarea field. Other attributes keep the saved markup.', 'leitvia-studio' ),
+								'additionalProperties' => $names,
+							),
+						),
+					),
+					'settings_values' => array(
+						'type'        => 'object',
+						'description' => __( 'Stored values of the site settings with bindable true, by key; null for a value never set. Visitors see them through leitvia/setting.', 'leitvia-studio' ),
+					),
+					'settings_hash'   => $string + array( 'description' => __( 'Hash of settings_values, the base_hash of leitvia/update-site-values.', 'leitvia-studio' ) ),
+				),
+			),
+			static fn() => self::content_model()
+		);
+
+		Gateway\Abilities::read(
+			'leitvia/list-blocks',
+			__( 'List blocks', 'leitvia-studio' ),
+			/* translators: %s: product name */
+			sprintf( __( 'Returns the block catalog of %s and its add-ons with attribute schema and usage rules. With post_type only the blocks the editor allows for that post type.', 'leitvia-studio' ), leitvia_studio_brand()['name'] ),
+			array(
+				'type'                 => 'object',
+				'properties'           => array(
+					'post_type' => array(
+						'type'        => 'string',
+						'maxLength'   => 20,
+						'description' => __( 'Limit to the blocks allowed for this post type.', 'leitvia-studio' ),
+					),
+				),
+				'additionalProperties' => false,
+				'default'              => (object) array(),
+			),
+			array(
+				'type'       => 'object',
+				'required'   => array( 'blocks' ),
+				'properties' => array(
+					'blocks' => array(
+						'type'  => 'array',
+						'items' => \LeitviaStudio\Blocks\Catalog::schema()['items'] ?? array( 'type' => 'object' ),
+					),
+				),
+			),
+			static fn( $input ) => self::blocks( (string) ( $input['post_type'] ?? '' ) )
+		);
+	}
+
+	/**
+	 * The contract without patterns, or a rejection when the active theme has no valid contract.
+	 *
+	 * @return array<string, mixed>|\WP_Error
+	 */
+	public static function contract() {
+		$contract = leitvia_studio_contract();
+		if ( ! $contract->is_valid() ) {
+			return Gateway\Rejection::make( 'leitvia_no_contract', __( 'The active theme has no valid Leitvia contract. Activate the Leitvia theme or fix its contract file.', 'leitvia-studio' ), 409, 'contract', array(), '', 'never', array( 'error' => $contract->error() ) );
+		}
+		return array(
+			// Paths such as /wp-json/ and /services/ start at this address; in a subdirectory network it has a path.
+			'site'     => array(
+				'url'       => home_url( '/' ),
+				'rest'      => rest_url(),
+				'name'      => get_bloginfo( 'name' ),
+				'language'  => get_bloginfo( 'language' ),
+				'multisite' => is_multisite(),
+			),
+			'version'  => $contract->version(),
+			// The aliases as Studio applies them: by preset type, only those that point to a role.
+			'contract' => array( 'coreAliases' => $contract->core_aliases() ) + array_diff_key( $contract->data(), array_flip( self::CONTRACT_SKIP ) ),
+			'hashes'   => self::hashes( $contract->data() ),
+		);
+	}
+
+	/**
+	 * Base hashes of the targets of update-template-part, update-template and update-navigation, computed as the
+	 * pipeline does for them: the hash of the saved post, '' while a part or template exists only as a file of the
+	 * theme (the write then creates the post and needs no hash).
+	 *
+	 * @param array<string, mixed> $data Contract data.
+	 * @return array{templateParts: array<string, string>, templates: array<string, string>, navigation: list<array{id: int, hash: string}>}
+	 */
+	private static function hashes( array $data ): array {
+		$saved = static function ( string $slug, bool $part ): string {
+			$template = '' !== $slug ? get_block_template( get_stylesheet() . '//' . $slug, $part ? 'wp_template_part' : 'wp_template' ) : null;
+			return $template && $template->wp_id ? Gateway\Hashes::document( (int) $template->wp_id ) : '';
+		};
+		$out   = array(
+			'templateParts' => array(),
+			'templates'     => array(),
+			'navigation'    => array(),
+		);
+		foreach ( (array) ( $data['templateParts'] ?? array() ) as $part ) {
+			$out['templateParts'][ (string) ( $part['name'] ?? '' ) ] = $saved( (string) ( $part['name'] ?? '' ), true );
+		}
+		foreach ( (array) ( $data['templates'] ?? array() ) as $template ) {
+			$out['templates'][ (string) ( $template['slug'] ?? '' ) ] = $saved( (string) ( $template['slug'] ?? '' ), false );
+		}
+		unset( $out['templateParts'][''], $out['templates'][''] );
+		// Newest first, as update-navigation picks the menu published last when it gets none.
+		$menus = get_posts(
+			array(
+				'post_type'      => 'wp_navigation',
+				'post_status'    => 'publish',
+				'posts_per_page' => 20,
+				'fields'         => 'ids',
+				'no_found_rows'  => true,
+			)
+		);
+		foreach ( $menus as $menu ) {
+			$out['navigation'][] = array(
+				'id'   => (int) $menu,
+				'hash' => Gateway\Hashes::document( (int) $menu ),
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * Active tokens, token sets, active variations, drift and contrast findings.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function tokens(): array {
+		$contract = leitvia_studio_contract();
+		$active   = (int) get_option( Compiler::ACTIVE_OPTION, 0 );
+		$document = $active && current_user_can( 'read_post', $active ) ? Compiler::document( $active ) : null;
+		$sets     = array();
+		// Sets are private and need edit_theme_options; get_posts() keeps out what the user may not read.
+		$posts = current_user_can( 'edit_theme_options' ) ? get_posts(
+			array(
+				'post_type'      => Token_Sets::POST_TYPE,
+				'post_status'    => 'private',
+				'posts_per_page' => 100,
+				'orderby'        => 'title',
+				'order'          => 'ASC',
+				'no_found_rows'  => true,
+			)
+		) : array();
+		foreach ( $posts as $post ) {
+			$sets[] = array(
+				'id'       => $post->ID,
+				// The title as saved: get_the_title() adds "Private:" and entities to a set, which is always private.
+				'title'    => html_entity_decode( $post->post_title, ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
+				'status'   => $post->ID === $active ? 'active' : 'inactive',
+				'modified' => (string) get_post_modified_time( 'c', true, $post ),
+			);
+		}
+		$is_set = is_array( $document );
+		return array(
+			'active'     => $active,
+			'source'     => $is_set ? 'set' : 'global_styles',
+			'document'   => $is_set ? $document : Dtcg::from_settings( wp_get_global_settings(), $contract ),
+			'sets'       => $sets,
+			'variations' => self::active_variations(),
+			'drift'      => Compiler::drift(),
+			'contrast'   => Contrast::findings( array_values( Dtcg::effective( wp_get_global_settings(), 'color', 'palette' ) ), $contract->pairs() ),
+			'hash'       => self::styles_hash(),
+		);
+	}
+
+	/**
+	 * Hash of the global styles of the active theme, the target of activate-token-set and set-variation; '' while the
+	 * theme has none saved (the write then creates them and needs no hash).
+	 */
+	private static function styles_hash(): string {
+		$styles = \WP_Theme_JSON_Resolver::get_user_data_from_wp_global_styles( wp_get_theme() );
+		$id     = (int) ( $styles['ID'] ?? 0 );
+		return $id ? Gateway\Hashes::document( $id ) : '';
+	}
+
+	/**
+	 * Output of preview-token-set: the signed preview address and its expiry (ISO 8601, UTC).
+	 *
+	 * @param array<string, mixed>|null $input Input with set and optional path.
+	 * @return array{url: string, expires: string}|\WP_Error
+	 */
+	public static function preview_token_set( $input ) {
+		$input = (array) $input;
+		$set   = (int) ( $input['set'] ?? 0 );
+		$path  = (string) ( $input['path'] ?? '' );
+		if ( Token_Sets::POST_TYPE !== get_post_type( $set ) || ! Gateway\Scope::readable( $set ) ) {
+			return Gateway\Block_Edit::invalid( 'set', __( 'There is no token set with this ID.', 'leitvia-studio' ), array( 'post' => $set ), 'leitvia/get-tokens' );
+		}
+		// A path of this site only; //host would be another site.
+		if ( '' !== $path && ( ! str_starts_with( $path, '/' ) || str_starts_with( $path, '//' ) ) ) {
+			return Gateway\Block_Edit::invalid( 'path', __( 'The path must be an address of this site that starts with a single slash, such as /about/.', 'leitvia-studio' ), array( 'path' => $path ) );
+		}
+		$valid = Token_Sets::validate( (string) get_post_meta( $set, Token_Sets::META, true ) );
+		if ( is_wp_error( $valid ) ) {
+			return Gateway\Block_Edit::invalid( 'set', $valid->get_error_message(), array( 'post' => $set ), 'leitvia/get-tokens' );
+		}
+		$preview = Set_Preview::url( $set, $path );
+		if ( ! $preview ) {
+			return Gateway\Rejection::make( 'leitvia_forbidden', __( 'Previews of token sets need the right to edit theme options.', 'leitvia-studio' ), 403, 'capability', array( 'post' => $set ), '', 'never' );
+		}
+		return array(
+			'url'     => $preview['url'],
+			'expires' => gmdate( 'c', $preview['expires'] ),
+		);
+	}
+
+	/**
+	 * Slugs of the contract variations whose data the user global styles contain, full and partial ones.
+	 *
+	 * @return list<string>
+	 */
+	private static function active_variations(): array {
+		$styles = \WP_Theme_JSON_Resolver::get_user_data_from_wp_global_styles( wp_get_theme() );
+		$user   = json_decode( (string) ( $styles['post_content'] ?? '' ), true );
+		$known  = array_column( leitvia_studio_contract()->variations(), 'slug' );
+		$active = array();
+		if ( ! is_array( $user ) ) {
+			return $active;
+		}
+		foreach ( \WP_Theme_JSON_Resolver::get_style_variations() as $variation ) {
+			// Same slug rule as set-variation.
+			$slug = $variation['slug'] ?? sanitize_title( (string) ( $variation['title'] ?? '' ) );
+			$data = array_intersect_key( $variation, array_flip( array( 'settings', 'styles' ) ) );
+			if ( $data && in_array( $slug, $known, true ) && self::contains( $user, $data ) ) {
+				$active[] = (string) $slug;
+			}
+		}
+		return $active;
+	}
+
+	/**
+	 * Whether $data holds every value of $part; lists compare whole, as set-variation replaces them whole.
+	 *
+	 * @param array<mixed> $data Data.
+	 * @param array<mixed> $part Part.
+	 */
+	private static function contains( array $data, array $part ): bool {
+		foreach ( $part as $key => $value ) {
+			if ( ! array_key_exists( $key, $data ) ) {
+				return false;
+			}
+			$nested = is_array( $value ) && ! array_is_list( $value ) && is_array( $data[ $key ] );
+			// Loose on scalars: the JSON round trip turns 1.0 into 1.
+			if ( $nested ? ! self::contains( $data[ $key ], $value ) : $data[ $key ] != $value ) { // phpcs:ignore Universal.Operators.StrictComparisons.LooseNotEqual -- See above.
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Registered patterns of the theme, of Studio and of add-ons as described in the contract, then the Lab patterns
+	 * agents may read, by slug.
+	 *
+	 * @return array<string, array<string, mixed>>
+	 */
+	private static function patterns(): array {
+		$data     = leitvia_studio_contract()->data();
+		$registry = \WP_Block_Patterns_Registry::get_instance();
+		$items    = array();
+		foreach ( array(
+			'patterns'       => 'theme',
+			'studioPatterns' => 'studio',
+			'addonPatterns'  => 'addon',
+		) as $key => $source ) {
+			foreach ( (array) ( $data[ $key ] ?? array() ) as $meta ) {
+				$slug       = (string) ( $meta['slug'] ?? '' );
+				$registered = '' !== $slug ? $registry->get_registered( $slug ) : null;
+				if ( ! $registered ) {
+					continue;
+				}
+				$ref            = 'pattern:' . $slug;
+				$replaced       = (string) ( $meta['docs']['replacedBy'] ?? '' );
+				$items[ $slug ] = array(
+					'slug'        => $slug,
+					'title'       => (string) ( $meta['title'] ?? $registered['title'] ),
+					'description' => (string) ( $meta['description'] ?? '' ),
+					'source'      => $source,
+					'area'        => (string) ( $meta['area'] ?? '' ),
+					'categories'  => array_values( (array) ( $registered['categories'] ?? array() ) ),
+					'composition' => (array) ( $meta['composition'] ?? array() ),
+					'images'      => array_values( (array) ( $meta['images'] ?? array() ) ),
+					'useWhen'     => (string) ( $meta['useWhen'] ?? '' ),
+					'avoidWhen'   => (string) ( $meta['docs']['avoidWhen'] ?? '' ),
+					'status'      => Status::effective( $ref ),
+					'replacedBy'  => '' === $replaced ? null : $replaced,
+				);
+			}
+		}
+		// ponytail: all Lab patterns per call; a Lab holds dozens, page in the query when it holds thousands.
+		$lab = get_posts(
+			array(
+				'post_type'      => 'wp_block',
+				'post_status'    => array( 'publish', 'draft' ),
+				'posts_per_page' => -1,
+				'orderby'        => 'ID',
+				'order'          => 'ASC',
+				'no_found_rows'  => true,
+			)
+		);
+		foreach ( array_filter( $lab, array( Gateway\Scope::class, 'readable' ) ) as $post ) {
+			$ref           = 'block:' . $post->ID;
+			$replaced      = (string) get_post_meta( $post->ID, '_leitvia_lab_replaced_by', true );
+			$from          = Gateway\Composition::source( $post->ID, $data );
+			$categories    = wp_get_post_terms( $post->ID, 'wp_pattern_category', array( 'fields' => 'slugs' ) );
+			$items[ $ref ] = array(
+				'slug'        => $ref,
+				'title'       => $post->post_title,
+				'description' => '',
+				'source'      => 'lab',
+				'area'        => (string) ( $from['area'] ?? '' ),
+				'categories'  => is_array( $categories ) ? $categories : array(),
+				'composition' => (array) ( $from['composition'] ?? array() ),
+				'images'      => array(),
+				'useWhen'     => '',
+				'avoidWhen'   => '',
+				'status'      => Status::effective( $ref ),
+				'replacedBy'  => '' === $replaced ? null : (string) preg_replace( '/^pattern:/', '', $replaced ),
+				'version'     => (string) get_post_meta( $post->ID, '_leitvia_lab_version', true ),
+				'hash'        => Gateway\Hashes::document( $post->ID ),
+			);
+		}
+		return $items;
+	}
+
+	/**
+	 * One page of patterns after the filters.
+	 *
+	 * @param array<string, mixed> $input Input of list-patterns.
+	 * @return array{items: list<array<string, mixed>>, total: int, pages: int}
+	 */
+	public static function list_patterns( array $input ): array {
+		$items = array_values(
+			array_filter(
+				self::patterns(),
+				static function ( array $item ) use ( $input ): bool {
+					foreach ( array( 'role', 'tone', 'layout' ) as $key ) {
+						if ( '' !== (string) ( $input[ $key ] ?? '' ) && ( $item['composition'][ $key ] ?? null ) !== $input[ $key ] ) {
+							return false;
+						}
+					}
+					return '' === (string) ( $input['category'] ?? '' ) || in_array( $input['category'], $item['categories'], true );
+				}
+			)
+		);
+		// Core does not cast input outside REST.
+		$per_page = max( 1, min( self::MAX_PER_PAGE, (int) ( $input['per_page'] ?? 20 ) ) );
+		$page     = max( 1, (int) ( $input['page'] ?? 1 ) );
+		return array(
+			'items' => array_slice( $items, ( $page - 1 ) * $per_page, $per_page ),
+			'total' => count( $items ),
+			'pages' => (int) ceil( count( $items ) / $per_page ),
+		);
+	}
+
+	/**
+	 * One pattern with markup and usage, or a rejection for an unknown slug.
+	 *
+	 * @param string $slug Pattern slug.
+	 * @return array<string, mixed>|\WP_Error
+	 */
+	public static function pattern( string $slug ) {
+		$item = self::patterns()[ $slug ] ?? self::template_pattern( $slug );
+		if ( ! $item ) {
+			return Gateway\Rejection::make( 'leitvia_not_found', __( 'There is no pattern with this slug. List the patterns for the current slugs.', 'leitvia-studio' ), 404, 'pattern', array( 'pattern' => $slug ), 'leitvia/list-patterns' );
+		}
+		$more  = false;
+		$lab   = 'lab' === $item['source'];
+		$usage = Usage_Index::used_by( $lab ? $slug : 'pattern:' . $slug, $more );
+		return $item + array(
+			'content' => $lab ? (string) get_post_field( 'post_content', (int) substr( $slug, 6 ), 'raw' ) : (string) ( \WP_Block_Patterns_Registry::get_instance()->get_registered( $slug )['content'] ?? '' ),
+			'usage'   => array(
+				'items' => array_slice( $usage, 0, self::MAX_USAGE ),
+				'more'  => $more || count( $usage ) > self::MAX_USAGE,
+			),
+		);
+	}
+
+	/**
+	 * A registered template pattern (one with templateTypes, the source of leitvia/update-template) that the pattern list
+	 * leaves out, with title, description and templateTypes; null for any other slug.
+	 *
+	 * @param string $slug Pattern slug.
+	 * @return array<string, mixed>|null
+	 */
+	private static function template_pattern( string $slug ): ?array {
+		$pattern = \WP_Block_Patterns_Registry::get_instance()->get_registered( $slug );
+		if ( ! $pattern || empty( $pattern['templateTypes'] ) ) {
+			return null;
+		}
+		return array(
+			'slug'          => $slug,
+			'title'         => (string) ( $pattern['title'] ?? '' ),
+			'description'   => (string) ( $pattern['description'] ?? '' ),
+			'source'        => 'template',
+			'templateTypes' => array_values( array_map( 'strval', (array) $pattern['templateTypes'] ) ),
+		);
+	}
+
+	/**
+	 * The content model declaration and whether it passes the schema, with the binding sources and attributes and the
+	 * values of the bindable settings.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function content_model(): array {
+		$declaration = Model::current();
+		$valid       = Model::validate( $declaration );
+		$values      = Setup::site_settings();
+		return array(
+			'declaration'     => $declaration,
+			'valid'           => true === $valid,
+			'error'           => is_wp_error( $valid ) ? $valid->get_error_message() : '',
+			// As the pipeline hashes the option, see Pipeline::hash().
+			'hash'            => Gateway\Hashes::of( (string) wp_json_encode( get_option( Model::OPTION ) ) ),
+			'bindings'        => array(
+				'sources'    => self::binding_sources(),
+				'attributes' => (object) Bindings::attribute_map(),
+			),
+			'settings_values' => (object) $values,
+			'settings_hash'   => Setup::settings_hash( $values ),
+		);
+	}
+
+	/**
+	 * Registered binding sources with name, label and the arguments of the sources of Studio and of core/post-meta.
+	 *
+	 * @return list<array{name: string, label: string, args: object}>
+	 */
+	private static function binding_sources(): array {
+		$key  = __( 'Key of a field of the content model of the entry.', 'leitvia-studio' );
+		$args = array(
+			'leitvia/meta'     => array(
+				'key'    => $key,
+				'prefix' => __( 'Text before a value that is not empty, not on url, id or datetime.', 'leitvia-studio' ),
+				'suffix' => __( 'Text after a value that is not empty, such as a currency, not on url, id or datetime.', 'leitvia-studio' ),
+			),
+			'leitvia/relation' => array(
+				'relation' => __( 'Key of a relation that starts at the type of the entry.', 'leitvia-studio' ),
+				'field'    => __( 'title (default), url, excerpt or a field key of the related type.', 'leitvia-studio' ),
+				'index'    => __( 'Which related entry of a multiple relation, from 0.', 'leitvia-studio' ),
+			),
+			'leitvia/setting'  => array( 'key' => __( 'Key of a site setting declared with bindable true; shows on any page.', 'leitvia-studio' ) ),
+			// Studio answers it for fields of the content model like leitvia/meta, see Bindings::core_post_meta().
+			'core/post-meta'   => array( 'key' => __( 'Meta key. Fields of the content model show as with leitvia/meta, relations show nothing; prefer leitvia/meta.', 'leitvia-studio' ) ),
+		);
+		$sources = array();
+		foreach ( get_all_registered_block_bindings_sources() as $name => $source ) {
+			$sources[] = array(
+				'name'  => (string) $name,
+				'label' => (string) $source->label,
+				'args'  => (object) ( $args[ $name ] ?? array() ),
+			);
+		}
+		return $sources;
+	}
+
+	/**
+	 * The block catalog, limited to the blocks the editor allows for a post type when one is given.
+	 *
+	 * @param string $post_type Post type, '' for all blocks.
+	 * @return array{blocks: list<array<string, mixed>>}|\WP_Error
+	 */
+	public static function blocks( string $post_type ) {
+		$blocks = \LeitviaStudio\Blocks\Catalog::get();
+		if ( '' === $post_type ) {
+			return array( 'blocks' => $blocks );
+		}
+		if ( ! in_array( $post_type, Gateway\Scope::post_types(), true ) ) {
+			return Gateway\Block_Edit::invalid( 'post_type', __( 'This post type is not open to agents. Leave post_type empty or use an allowed post type.', 'leitvia-studio' ), array( 'post_type' => $post_type ) );
+		}
+		// A new post of the type stands in for the post being edited, as filters of allowed_block_types_all expect one.
+		$post    = new \WP_Post(
+			(object) array(
+				'ID'          => 0,
+				'post_type'   => $post_type,
+				'post_status' => 'auto-draft',
+				'filter'      => 'raw',
+			)
+		);
+		$allowed = get_allowed_block_types(
+			new \WP_Block_Editor_Context(
+				array(
+					'name' => 'core/edit-post',
+					'post' => $post,
+				)
+			)
+		);
+		if ( true === $allowed ) {
+			return array( 'blocks' => $blocks );
+		}
+		$allowed = is_array( $allowed ) ? $allowed : array();
+		return array( 'blocks' => array_values( array_filter( $blocks, static fn( array $block ): bool => in_array( $block['name'], $allowed, true ) ) ) );
+	}
+}

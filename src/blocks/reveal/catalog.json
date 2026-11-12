@@ -1,0 +1,8 @@
+{
+	"example": "<!-- wp:leitvia/reveal -->\n<div class=\"wp-block-leitvia-reveal is-effect-rise\"><!-- wp:paragraph -->\n<p>This text appears while it scrolls into view.</p>\n<!-- /wp:paragraph --></div>\n<!-- /wp:leitvia/reveal -->",
+	"usage": {
+		"useWhen": "Subtle emphasis for one or two sections that scroll into view on a landing page.",
+		"avoidWhen": "Every section or content needed right away; motion on every block distracts.",
+		"a11y": "The content is always in the markup. Only blocks below the visible area wait until they scroll in or get focus; content in view on load, visitors with reduced motion and pages without JavaScript show it at once."
+	}
+}

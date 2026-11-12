@@ -1,0 +1,1 @@
+(()=>{"use strict";const e=window.wp.hooks,t=new Map;window.leitviaStudio=Object.freeze({registerLabPanel:function(e,a){if(t.has(e))throw new Error(`Lab panel "${e}" is already registered`);t.set(e,a)},getLabPanels:function(){return(0,e.applyFilters)("leitvia-studio.labPanels",new Map(t))}})})();

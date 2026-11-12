@@ -1,0 +1,1 @@
+const e=document.documentElement,t=document.querySelector(".wp-site-blocks > header");if(t){const i=()=>{const i=t.getBoundingClientRect().height;e.style.setProperty("--leitvia-sticky-header-height",`${Math.ceil(i)}px`),e.toggleAttribute("data-leitvia-header-tall",i>window.innerHeight/4)};new window.ResizeObserver(i).observe(t),window.addEventListener("resize",i)}

@@ -1,0 +1,1320 @@
+<?php
+/**
+ * Content abilities: entries of every content type, lists of content and media, site health.
+ *
+ * @package LeitviaStudio
+ */
+
+namespace LeitviaStudio\Gateway\Abilities;
+
+use LeitviaStudio\Gateway\Abilities;
+use LeitviaStudio\Gateway\Block_Edit;
+use LeitviaStudio\Gateway\Content_Checks;
+use LeitviaStudio\Gateway\Gateway;
+use LeitviaStudio\Gateway\Hashes;
+use LeitviaStudio\Gateway\Packages;
+use LeitviaStudio\Gateway\Recipes;
+use LeitviaStudio\Gateway\Rejection;
+use LeitviaStudio\Gateway\Scope;
+use LeitviaStudio\Model\Model;
+use LeitviaStudio\Model\Registrar;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Abilities leitvia/create-content, leitvia/list-content, leitvia/list-media and leitvia/get-site-health, and the part
+ * of the state of a post that only content types have: date, terms, fields of the content model and featured image
+ * (see state()). Content types are posts, pages and the entry types of the content model in scope; products stay with
+ * Commerce. The pipeline writes that part with prepare() and set_terms().
+ */
+final class Content {
+
+	/**
+	 * Statuses create-content may ask for; the autonomy level may lower them to a draft.
+	 */
+	public const STATUSES = array( 'draft', 'publish', 'future' );
+
+	/**
+	 * Statuses list-content shows.
+	 */
+	public const LIST_STATUSES = array( 'publish', 'future', 'draft', 'pending' );
+
+	/**
+	 * Meta that marks a text an agent wrote with AI. Without underscore, so a person can remove it in the custom fields
+	 * of the editor after taking editorial responsibility; the note in the front end goes with it.
+	 */
+	public const AI_META = 'leitvia_ai_generated';
+
+	/**
+	 * Meta with the source URLs of a text.
+	 */
+	public const SOURCES_META = '_leitvia_sources';
+
+	/**
+	 * Most items per page of list-content and list-media.
+	 */
+	public const MAX_LIMIT = 100;
+
+	/**
+	 * Registers the abilities. Runs on leitvia_studio_init.
+	 */
+	public static function register(): void {
+		$date    = self::date_schema();
+		$page    = array(
+			'type'    => 'integer',
+			'minimum' => 1,
+		);
+		$limit   = array(
+			'type'    => 'integer',
+			'minimum' => 1,
+			'maximum' => self::MAX_LIMIT,
+		);
+		$search  = array(
+			'type'      => 'string',
+			'maxLength' => 100,
+		);
+		$objects = array(
+			'type'  => 'array',
+			'items' => array( 'type' => 'object' ),
+		);
+		$list    = array(
+			'type'       => 'object',
+			'properties' => array(
+				'items' => $objects,
+				'total' => array( 'type' => 'integer' ),
+				'pages' => array( 'type' => 'integer' ),
+			),
+		);
+		Abilities::write(
+			'leitvia/create-content',
+			__( 'Create content', 'leitvia-studio' ),
+			__( 'Creates a post, a page or an entry of the content model from block markup or patterns; base_hash is empty. Post types come from leitvia/get-content-model, sections work as in leitvia/compose-page. The content runs through the same checks as leitvia/update-content. Terms take IDs, names or slugs; a name no term has yet creates the term with the content, in categories at the top level and only for a user who may manage them, and in a change package it stays a name until the package is applied. Fields follow the content model; required fields must be set before publishing. rows fill the repeaters of an entry. The featured image needs alt text (leitvia/set-alt-text) or the decorative mark, or names the file of an image that waits in the same package from leitvia/add-media. The status is capped by the autonomy level. ai_generated adds a visible note to the text.', 'leitvia-studio' ),
+			'build',
+			array(
+				'destructive' => false,
+				'idempotent'  => false,
+			),
+			array(
+				'properties'           => array(
+					'post_type'      => array(
+						'type'        => 'string',
+						'description' => __( 'post, page or a post type of the content model.', 'leitvia-studio' ),
+					),
+					'title'          => array(
+						'type'        => 'string',
+						'minLength'   => 1,
+						'maxLength'   => 200,
+						'description' => __( 'Title of the new post.', 'leitvia-studio' ),
+					),
+					'content'        => array(
+						'type'        => 'string',
+						'minLength'   => 1,
+						'description' => __( 'Block markup; not together with sections.', 'leitvia-studio' ),
+					),
+					'sections'       => Build::sections_schema(),
+					'excerpt'        => array(
+						'type'      => 'string',
+						'maxLength' => 1000,
+					),
+					'slug'           => array(
+						'type'    => 'string',
+						'pattern' => '^[a-z0-9-]+$',
+					),
+					'parent'         => array(
+						'type'        => 'integer',
+						'minimum'     => 1,
+						'description' => __( 'ID of the parent entry of the same hierarchical post type.', 'leitvia-studio' ),
+					),
+					'date'           => $date,
+					'template'       => array(
+						'type'        => 'string',
+						'description' => __( 'Template of the contract: page templates such as page-docs for pages, single templates for the other types.', 'leitvia-studio' ),
+					),
+					'kind'           => array(
+						'type'        => 'string',
+						'enum'        => Build::PAGE_KINDS,
+						'description' => __( 'Kind of a page.', 'leitvia-studio' ),
+					),
+					'author'         => self::author_schema(),
+					'terms'          => self::terms_schema(),
+					'fields'         => self::fields_schema(),
+					'rows'           => self::rows_schema(),
+					'featured_image' => self::image_schema( true ),
+					'status'         => array(
+						'type' => 'string',
+						'enum' => self::STATUSES,
+					),
+					'comment_status' => self::comment_status_schema(),
+					'ai_generated'   => array(
+						'type'        => 'boolean',
+						'description' => __( 'Whether AI wrote the text; it then shows a note that says so.', 'leitvia-studio' ),
+					),
+					'sources'        => array(
+						'type'        => 'array',
+						'maxItems'    => 20,
+						'items'       => array(
+							'type'      => 'string',
+							'format'    => 'uri',
+							'maxLength' => 2000,
+						),
+						'description' => __( 'URLs of the sources of the text, stored with it.', 'leitvia-studio' ),
+					),
+					'seo'            => array(
+						'type'                 => 'object',
+						'properties'           => array(
+							'title'       => array(
+								'type'      => 'string',
+								'maxLength' => 200,
+							),
+							'description' => array(
+								'type'      => 'string',
+								'maxLength' => 500,
+							),
+						),
+						'additionalProperties' => false,
+						'description'          => __( 'SEO title and meta description, checked and written as by leitvia/update-seo. With an unsupported SEO plugin they are left out and notice says so.', 'leitvia-studio' ),
+					),
+				),
+				'required'             => array( 'post_type', 'title' ),
+				'additionalProperties' => false,
+			),
+			array( self::class, 'describe_create' )
+		);
+		Abilities::read(
+			'leitvia/list-content',
+			__( 'List content', 'leitvia-studio' ),
+			__( 'Lists posts, pages and entries of the content model, newest first, with hash, terms and the open package that waits for each. Per item: ID, type, status, title, slug, date, modified, author (ID) and author_name as visitors see it, excerpt, terms, fields, rows of repeaters, link, hash and package. Filter by type, status, search text, modified since and published after a date. Only content agents may read; no comments, users or form entries.', 'leitvia-studio' ),
+			array(
+				'type'                 => 'object',
+				'properties'           => array(
+					'post_type' => array(
+						'type'        => 'string',
+						'description' => __( 'One post type; empty for all content types.', 'leitvia-studio' ),
+					),
+					'status'    => array(
+						'type' => 'string',
+						'enum' => array_merge( self::LIST_STATUSES, array( 'any' ) ),
+					),
+					'search'    => $search,
+					'since'     => $date + array( 'description' => __( 'Only content modified after this date.', 'leitvia-studio' ) ),
+					'after'     => $date + array( 'description' => __( 'Only content dated after this date.', 'leitvia-studio' ) ),
+					'limit'     => $limit,
+					'page'      => $page,
+				),
+				'additionalProperties' => false,
+			),
+			$list,
+			static fn( $input ) => self::list( is_array( $input ) ? $input : array() )
+		);
+		Abilities::read(
+			'leitvia/list-media',
+			__( 'List media', 'leitvia-studio' ),
+			__( 'Lists the media library, newest first: ID, URL, file name, MIME type, file size in bytes, alt text, width, height and hash (the base_hash for leitvia/set-alt-text). Filter by IDs (include, in their order, for example the images of a gallery), by search text in title, caption and file name, MIME type (image, image/png or application/pdf) and uploaded after a date.', 'leitvia-studio' ),
+			array(
+				'type'                 => 'object',
+				'properties'           => array(
+					'include' => array(
+						'type'        => 'array',
+						'items'       => array(
+							'type'    => 'integer',
+							'minimum' => 1,
+						),
+						'minItems'    => 1,
+						'maxItems'    => self::MAX_LIMIT,
+						'description' => __( 'Only these attachment IDs, in this order. IDs that are no media of the library are left out.', 'leitvia-studio' ),
+					),
+					'search'  => $search + array( 'description' => __( 'Text in the title, caption or file name.', 'leitvia-studio' ) ),
+					'mime'    => array(
+						'type'    => 'string',
+						'pattern' => '^[a-z]+(/[a-z0-9.+-]+)?$',
+					),
+					'after'   => $date,
+					'limit'   => $limit,
+					'page'    => $page,
+				),
+				'additionalProperties' => false,
+			),
+			$list,
+			static fn( $input ) => self::media( is_array( $input ) ? $input : array() )
+		);
+		Abilities::read(
+			'leitvia/get-site-health',
+			__( 'Get site health', 'leitvia-studio' ),
+			__( 'Returns the versions of WordPress, PHP, the theme and the plugins and the updates WordPress knows of, read from its last update check; nothing is requested. Needs a user who may view the Site Health checks, usually an administrator, or the agent role.', 'leitvia-studio' ),
+			array(),
+			array( 'type' => 'object' ),
+			static fn() => self::health(),
+			false,
+			static fn(): bool => Abilities::can_use() && ( current_user_can( 'view_site_health_checks' ) || Gateway::is_agent() )
+		);
+	}
+
+	/**
+	 * Schema of a date.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function date_schema(): array {
+		return array(
+			'type'        => 'string',
+			'pattern'     => '^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?$',
+			'description' => __( 'Date in the time zone of the site, YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS.', 'leitvia-studio' ),
+		);
+	}
+
+	/**
+	 * Schema of comment_status, shared by create-content and update-content.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function comment_status_schema(): array {
+		return array(
+			'type'        => 'string',
+			'enum'        => array( 'open', 'closed' ),
+			'description' => __( 'Whether visitors may comment; without it a new post takes the default of the site.', 'leitvia-studio' ),
+		);
+	}
+
+	/**
+	 * Schema of the author, shared by create-content and update-content.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function author_schema(): array {
+		return array(
+			'type'        => 'integer',
+			'minimum'     => 1,
+			'description' => __( 'User ID of the author, as author in leitvia/list-content shows it; the user must be able to edit this post type. Without it a new post belongs to the user who writes it. An author without a display name of their own shows as the name of the site, never as the login.', 'leitvia-studio' ),
+		);
+	}
+
+	/**
+	 * Schema of terms by taxonomy.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function terms_schema(): array {
+		return array(
+			'type'                 => 'object',
+			'description'          => __( 'Terms by taxonomy, such as {"category": ["News"], "post_tag": ["events", 12]}: IDs as numbers, names or slugs as text. They replace the terms of that taxonomy.', 'leitvia-studio' ),
+			'additionalProperties' => array(
+				'type'     => 'array',
+				'maxItems' => 20,
+				'items'    => array(
+					'type'      => array( 'integer', 'string' ),
+					'minLength' => 1,
+					'maxLength' => 200,
+				),
+			),
+		);
+	}
+
+	/**
+	 * Schema of fields of the content model.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function fields_schema(): array {
+		return array(
+			'type'        => 'object',
+			'description' => __( 'Values of the fields and relations of the content model by meta key; null empties a field.', 'leitvia-studio' ),
+		);
+	}
+
+	/**
+	 * Schema of the rows of repeaters, shared by create-content and update-content.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function rows_schema(): array {
+		return array(
+			'type'                 => 'object',
+			'description'          => __( 'Rows of the repeaters of an entry by repeater key, such as {"event_agenda": [{"title": "Welcome", "session_time": "09:00"}]}: title and the field keys of the repeater from leitvia/get-content-model. A list replaces the rows of its repeater in this order, an empty list removes them; repeaters you leave out stay.', 'leitvia-studio' ),
+			'additionalProperties' => array(
+				'type'     => 'array',
+				'maxItems' => 100,
+				'items'    => array( 'type' => 'object' ),
+			),
+		);
+	}
+
+	/**
+	 * Schema of a featured image.
+	 *
+	 * @param bool $file Whether the image may name a file waiting in the package (create-content only).
+	 * @return array<string, mixed>
+	 */
+	public static function image_schema( bool $file ): array {
+		$schema = array(
+			'type'                 => 'object',
+			'properties'           => array(
+				'id'         => array(
+					'type'        => 'integer',
+					'minimum'     => 0,
+					'description' => __( 'Attachment ID of an image, 0 to remove the featured image.', 'leitvia-studio' ),
+				),
+				'decorative' => array(
+					'type'        => 'boolean',
+					'description' => __( 'Whether the image only decorates, so it needs no alt text.', 'leitvia-studio' ),
+				),
+			),
+			'additionalProperties' => false,
+		);
+		if ( $file ) {
+			$schema['properties']['file'] = array(
+				'type'        => 'string',
+				'maxLength'   => 200,
+				'description' => __( 'File name of an image that waits in the same package from leitvia/add-media, instead of id; it is resolved when the package is applied.', 'leitvia-studio' ),
+			);
+		}
+		return $schema;
+	}
+
+	/**
+	 * Post types create-content writes and list-content lists: posts, pages and entry types of the content model, as far
+	 * as they are in scope.
+	 *
+	 * @return list<string>
+	 */
+	public static function types(): array {
+		$model = array_filter( Registrar::post_types(), static fn( string $type ): bool => ! Registrar::is_repeater( $type ) );
+		return array_values( array_intersect( array_merge( array( 'post', 'page' ), $model ), Scope::post_types() ) );
+	}
+
+	/**
+	 * Taxonomies of a content type agents may set: categories, tags and taxonomies of the content model.
+	 *
+	 * @param string $type Post type.
+	 * @return list<string>
+	 */
+	public static function taxonomies( string $type ): array {
+		return array_values( array_filter( get_object_taxonomies( $type ), static fn( string $taxonomy ): bool => in_array( $taxonomy, array( 'category', 'post_tag' ), true ) || Registrar::owns_taxonomy( $taxonomy ) ) );
+	}
+
+	/**
+	 * Fields and relations of the content model for a post type, by meta key; a relation has type relation and to.
+	 *
+	 * @param string $type Post type.
+	 * @return array<string, array<string, mixed>>
+	 */
+	public static function fields( string $type ): array {
+		$model  = Model::current();
+		$fields = array();
+		foreach ( (array) ( $model['postTypes'][ $type ]['fields'] ?? array() ) as $key => $field ) {
+			if ( Registrar::owns_meta( $type, (string) $key ) ) {
+				$fields[ (string) $key ] = (array) $field;
+			}
+		}
+		foreach ( (array) ( $model['relations'] ?? array() ) as $key => $relation ) {
+			if ( ( $relation['from'] ?? '' ) === $type && Registrar::owns_meta( $type, (string) $key ) ) {
+				$fields[ (string) $key ] = array( 'type' => 'relation' ) + (array) $relation;
+			}
+		}
+		return $fields;
+	}
+
+	/**
+	 * Repeaters of an entry type of the content model whose row type Studio registered, by repeater key.
+	 *
+	 * @param string $type Post type.
+	 * @return array<string, array<string, mixed>>
+	 */
+	public static function repeaters( string $type ): array {
+		$repeaters = array();
+		foreach ( (array) ( Model::current()['postTypes'][ $type ]['repeaters'] ?? array() ) as $key => $repeater ) {
+			if ( is_array( $repeater ) && Registrar::owns_post_type( (string) ( $repeater['postType'] ?? '' ) ) ) {
+				$repeaters[ (string) $key ] = $repeater;
+			}
+		}
+		return $repeaters;
+	}
+
+	/**
+	 * Row posts of a repeater of an entry in their order, trashed ones left out.
+	 *
+	 * @param int    $id   Entry ID.
+	 * @param string $type Row post type.
+	 * @return list<int>
+	 */
+	private static function row_ids( int $id, string $type ): array {
+		return array_values(
+			array_map(
+				'intval',
+				get_posts(
+					array(
+						'post_type'   => $type,
+						'post_parent' => $id,
+						'post_status' => 'any',
+						'fields'      => 'ids',
+						'numberposts' => -1,
+						'orderby'     => array(
+							'menu_order' => 'ASC',
+							'ID'         => 'ASC',
+						),
+					)
+				)
+			)
+		);
+	}
+
+	/**
+	 * Rows of a repeater of an entry as the state holds them: title and the declared fields per row, in their order.
+	 *
+	 * @param int                  $id       Entry ID.
+	 * @param array<string, mixed> $repeater Repeater declaration.
+	 * @return list<array<string, mixed>>
+	 */
+	private static function rows( int $id, array $repeater ): array {
+		$rows = array();
+		foreach ( self::row_ids( $id, (string) $repeater['postType'] ) as $row ) {
+			$values = array( 'title' => (string) get_post_field( 'post_title', $row, 'raw' ) );
+			foreach ( array_keys( (array) ( $repeater['fields'] ?? array() ) ) as $key ) {
+				$values[ (string) $key ] = get_post_meta( $row, (string) $key, true );
+			}
+			$rows[] = $values;
+		}
+		return $rows;
+	}
+
+	/**
+	 * Writes the rows of a state over the rows of the entry: the first rows are updated in place, more rows are added,
+	 * fewer rows delete the rest (forced, agents cannot see the trash). A repeater whose rows did not change is left
+	 * as it is.
+	 *
+	 * @param int                  $id    Entry ID.
+	 * @param array<string, mixed> $state State.
+	 */
+	public static function set_rows( int $id, array $state ): bool {
+		$repeaters = isset( $state['rows'] ) ? self::repeaters( (string) get_post_type( $id ) ) : array();
+		foreach ( (array) ( $state['rows'] ?? array() ) as $key => $rows ) {
+			$repeater = $repeaters[ (string) $key ] ?? null;
+			$rows     = array_values( (array) $rows );
+			if ( ! $repeater || self::rows( $id, $repeater ) == $rows ) { // phpcs:ignore Universal.Operators.StrictComparisons.LooseEqual -- Stored states went through JSON, rows read back hold strings.
+				continue;
+			}
+			$type     = (string) $repeater['postType'];
+			$existing = self::row_ids( $id, $type );
+			foreach ( $rows as $index => $row ) {
+				$row     = (array) $row;
+				$data    = array(
+					'post_type'   => $type,
+					'post_parent' => $id,
+					'post_status' => 'inherit',
+					'menu_order'  => $index,
+					'post_title'  => (string) ( $row['title'] ?? '' ),
+				);
+				$written = isset( $existing[ $index ] ) ? wp_update_post( wp_slash( array( 'ID' => $existing[ $index ] ) + $data ), true ) : wp_insert_post( wp_slash( $data ), true );
+				if ( is_wp_error( $written ) ) {
+					return false;
+				}
+				foreach ( array_keys( (array) ( $repeater['fields'] ?? array() ) ) as $field ) {
+					$value = $row[ $field ] ?? '';
+					if ( in_array( $value, array( '', null ), true ) ) {
+						delete_post_meta( (int) $written, (string) $field );
+					} else {
+						update_post_meta( (int) $written, (string) $field, wp_slash( $value ) );
+					}
+				}
+			}
+			foreach ( array_slice( $existing, count( $rows ) ) as $gone ) {
+				wp_delete_post( $gone, true );
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Rows of the input for a repeater: objects with title and the field keys of the repeater, each value checked as a
+	 * field, required fields set.
+	 *
+	 * @param string               $key      Repeater key.
+	 * @param array<string, mixed> $repeater Repeater declaration.
+	 * @param mixed                $rows     Rows of the input.
+	 * @param array<string, mixed> $target   Target for rejections.
+	 * @return list<array<string, mixed>>|\WP_Error
+	 */
+	private static function input_rows( string $key, array $repeater, $rows, array $target ) {
+		$type   = (string) $repeater['postType'];
+		$fields = (array) ( $repeater['fields'] ?? array() );
+		$out    = array();
+		foreach ( array_values( (array) $rows ) as $index => $row ) {
+			$at = $target + array(
+				'repeater' => $key,
+				'row'      => $index,
+			);
+			if ( ! is_array( $row ) ) {
+				return Block_Edit::invalid( 'rows', __( 'Each row is an object with title and the field keys of the repeater.', 'leitvia-studio' ), $at, 'leitvia/get-content-model' );
+			}
+			$unknown = array_diff( array_map( 'strval', array_keys( $row ) ), array_merge( array( 'title' ), array_map( 'strval', array_keys( $fields ) ) ) );
+			if ( $unknown ) {
+				/* translators: %s: list of keys */
+				return Block_Edit::invalid( 'rows', sprintf( __( 'The repeater has no field with these keys: %s. Read the content model for its fields.', 'leitvia-studio' ), implode( ', ', $unknown ) ), $at, 'leitvia/get-content-model' );
+			}
+			$values = array( 'title' => sanitize_text_field( (string) ( $row['title'] ?? '' ) ) );
+			foreach ( $fields as $field => $declaration ) {
+				$value = array_key_exists( $field, $row ) ? self::field( $type, (string) $field, (array) $declaration, $row[ $field ], $at ) : '';
+				if ( is_wp_error( $value ) ) {
+					return $value;
+				}
+				if ( ! empty( $declaration['required'] ) && in_array( $value, array( '', null ), true ) ) {
+					/* translators: %s: field label */
+					return Block_Edit::invalid( 'rows', sprintf( __( 'Every row needs the required field %s.', 'leitvia-studio' ), (string) ( $declaration['label'] ?? $field ) ), $at, 'leitvia/get-content-model' );
+				}
+				$values[ (string) $field ] = $value;
+			}
+			$out[] = $values;
+		}
+		return $out;
+	}
+
+	/**
+	 * Part of the state of a post of a content type: post_date, post_author, terms by taxonomy (IDs), under meta_input
+	 * the featured image, the template, the fields of the content model and the SEO meta update-seo writes (Seo::keys()),
+	 * and the rows of its repeaters under rows. Empty for other post types.
+	 *
+	 * @param int    $id   Post ID.
+	 * @param string $type Post type.
+	 * @return array<string, mixed>
+	 */
+	public static function state( int $id, string $type ): array {
+		if ( ! in_array( $type, self::types(), true ) ) {
+			return array();
+		}
+		$state = array(
+			'post_date'   => (string) get_post_field( 'post_date', $id, 'raw' ),
+			'post_author' => (int) get_post_field( 'post_author', $id, 'raw' ),
+		);
+		foreach ( self::taxonomies( $type ) as $taxonomy ) {
+			$ids = wp_get_object_terms( $id, $taxonomy, array( 'fields' => 'ids' ) );
+			$ids = is_array( $ids ) ? array_map( 'intval', $ids ) : array();
+			sort( $ids );
+			$state['terms'][ $taxonomy ] = $ids;
+		}
+		if ( post_type_supports( $type, 'thumbnail' ) ) {
+			$state['meta_input']['_thumbnail_id'] = (int) get_post_thumbnail_id( $id );
+		}
+		$state['meta_input']['_wp_page_template'] = (string) get_post_meta( $id, '_wp_page_template', true );
+		foreach ( array_merge( array_keys( self::fields( $type ) ), Seo::keys() ) as $key ) {
+			$state['meta_input'][ $key ] = get_post_meta( $id, $key, true );
+		}
+		foreach ( self::repeaters( $type ) as $key => $repeater ) {
+			$state['rows'][ $key ] = self::rows( $id, $repeater );
+		}
+		return $state;
+	}
+
+	/**
+	 * Fields of a state for wp_insert_post(): without terms and rows, without empty meta the post does not have yet, with
+	 * post_date_gmt when the date changes, so a draft keeps the date it was given.
+	 *
+	 * @param int                  $id    Post ID, 0 for a new post.
+	 * @param array<string, mixed> $state State.
+	 * @return array<string, mixed>
+	 */
+	public static function prepare( int $id, array $state ): array {
+		unset( $state['terms'], $state['rows'] );
+		foreach ( (array) ( $state['meta_input'] ?? array() ) as $key => $value ) {
+			if ( in_array( $value, array( '', 0, null, array() ), true ) && ! ( $id && metadata_exists( 'post', $id, (string) $key ) ) ) {
+				unset( $state['meta_input'][ $key ] );
+			}
+		}
+		$date = (string) ( $state['post_date'] ?? '' );
+		if ( '' !== $date && ( ! $id || get_post_field( 'post_date', $id, 'raw' ) !== $date ) ) {
+			$state['post_date_gmt'] = get_gmt_from_date( $date );
+		}
+		return $state;
+	}
+
+	/**
+	 * Writes the terms of a state. Names of new terms of a hierarchical taxonomy become terms here; core adds those of a
+	 * flat taxonomy itself. Categories without any get the default category, as core does.
+	 *
+	 * @param int                  $id    Post ID.
+	 * @param array<string, mixed> $state State.
+	 */
+	public static function set_terms( int $id, array $state ): bool {
+		foreach ( (array) ( $state['terms'] ?? array() ) as $taxonomy => $terms ) {
+			$terms = is_taxonomy_hierarchical( (string) $taxonomy ) ? self::term_ids( (array) $terms, (string) $taxonomy ) : (array) $terms;
+			$set   = match ( true ) {
+				null === $terms          => false,
+				'category' === $taxonomy => wp_set_post_categories( $id, $terms ),
+				default                  => wp_set_post_terms( $id, $terms, (string) $taxonomy ),
+			};
+			if ( ! is_array( $set ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * IDs of the terms of a state of a hierarchical taxonomy: a name stays a name until the write, so it finds the term
+	 * a person added while the package waited, else it adds the term. Null when a term cannot be added.
+	 *
+	 * @param array<mixed> $terms    IDs and names.
+	 * @param string       $taxonomy Taxonomy.
+	 * @return list<int>|null
+	 */
+	private static function term_ids( array $terms, string $taxonomy ): ?array {
+		$ids = array();
+		foreach ( $terms as $term ) {
+			$found = is_string( $term ) ? get_term_by( 'name', $term, $taxonomy ) : false;
+			$made  = is_string( $term ) && ! $found ? wp_insert_term( wp_slash( $term ), $taxonomy ) : null;
+			if ( is_wp_error( $made ) ) {
+				return null;
+			}
+			$ids[] = (int) ( $found ? $found->term_id : ( $made['term_id'] ?? $term ) );
+		}
+		return $ids;
+	}
+
+	/**
+	 * State with date, terms, fields, rows and featured image of the input: each checked, a key the state of the post
+	 * type does not have is invalid. Shared by create-content and update-content.
+	 *
+	 * @param array<string, mixed> $state  State, see state().
+	 * @param array<string, mixed> $input  Input with date, author, terms, fields, rows and featured_image.
+	 * @param array<string, mixed> $target Target for rejections.
+	 * @return array<string, mixed>|\WP_Error
+	 */
+	public static function change( array $state, array $input, array $target ) {
+		$type = (string) $state['post_type'];
+		if ( isset( $input['date'] ) ) {
+			$date = self::date( (string) $input['date'] );
+			if ( null === $date || ! array_key_exists( 'post_date', $state ) ) {
+				return Block_Edit::invalid( 'date', __( 'Use a valid date, YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS, on a post, page or entry.', 'leitvia-studio' ), $target );
+			}
+			$state['post_date'] = $date;
+		}
+		if ( isset( $input['author'] ) ) {
+			$author = self::author( $type, (int) $input['author'], $target );
+			if ( is_wp_error( $author ) ) {
+				return $author;
+			}
+			$state['post_author'] = $author;
+		}
+		foreach ( (array) ( $input['terms'] ?? array() ) as $taxonomy => $values ) {
+			$terms = self::terms( (string) $taxonomy, (array) $values, $state, $target );
+			if ( is_wp_error( $terms ) ) {
+				return $terms;
+			}
+			$state['terms'][ $taxonomy ] = $terms;
+		}
+		$fields = self::fields( $type );
+		foreach ( (array) ( $input['fields'] ?? array() ) as $key => $value ) {
+			$value = isset( $fields[ $key ] ) ? self::field( $type, (string) $key, $fields[ $key ], $value, $target ) : Block_Edit::invalid( 'field', __( 'The post type has no field with this key. Read the content model for its fields.', 'leitvia-studio' ), $target + array( 'field' => (string) $key ), 'leitvia/get-content-model' );
+			if ( is_wp_error( $value ) ) {
+				return $value;
+			}
+			$state['meta_input'][ $key ] = $value;
+		}
+		$repeaters = self::repeaters( $type );
+		foreach ( (array) ( $input['rows'] ?? array() ) as $key => $rows ) {
+			$rows = isset( $repeaters[ $key ] ) && array_key_exists( (string) $key, (array) ( $state['rows'] ?? array() ) )
+				? self::input_rows( (string) $key, $repeaters[ $key ], $rows, $target )
+				: Block_Edit::invalid( 'rows', __( 'The post type has no repeater with this key. Read the content model for its repeaters.', 'leitvia-studio' ), $target + array( 'repeater' => (string) $key ), 'leitvia/get-content-model' );
+			if ( is_wp_error( $rows ) ) {
+				return $rows;
+			}
+			$state['rows'][ $key ] = $rows;
+		}
+		if ( isset( $input['featured_image']['id'] ) ) {
+			$image = (int) $input['featured_image']['id'];
+			if ( ! array_key_exists( '_thumbnail_id', (array) ( $state['meta_input'] ?? array() ) ) ) {
+				return Block_Edit::invalid( 'featured_image', __( 'This post type has no featured image.', 'leitvia-studio' ), $target );
+			}
+			$invalid = $image ? self::invalid_image( $image, ! empty( $input['featured_image']['decorative'] ), $target ) : null;
+			if ( $invalid ) {
+				return $invalid;
+			}
+			$state['meta_input']['_thumbnail_id'] = $image;
+		}
+		return $state;
+	}
+
+	/**
+	 * State with a new status, for update-content. A post that becomes public without a date of its own gets the date
+	 * of now, as in the editor, not the day its draft began; required fields must be set by then.
+	 *
+	 * @param array<string, mixed> $state  State.
+	 * @param string               $status New status.
+	 * @param bool                 $dated  Whether the input set the date.
+	 * @param array<string, mixed> $target Target for rejections.
+	 * @return array<string, mixed>|\WP_Error
+	 */
+	public static function status( array $state, string $status, bool $dated, array $target ) {
+		if ( ! array_key_exists( 'post_date', $state ) ) {
+			return Block_Edit::invalid( 'status', __( 'Only posts, pages and entries have a status to change.', 'leitvia-studio' ), $target );
+		}
+		$now  = current_time( 'mysql' );
+		$date = (string) $state['post_date'];
+		if ( ( 'future' === $status && $date <= $now ) || ( 'publish' === $status && $dated && $date > $now ) ) {
+			return Block_Edit::invalid( 'date', __( 'Use a valid date. Status future needs a date in the future, a date in the future needs status future.', 'leitvia-studio' ), $target );
+		}
+		if ( 'publish' === $status && ! $dated && 'publish' !== $state['post_status'] ) {
+			$state['post_date'] = $now;
+		}
+		$state['post_status'] = $status;
+		$missing              = self::missing( (string) $state['post_type'], $state );
+		if ( $missing ) {
+			/* translators: %s: field labels */
+			return Block_Edit::invalid( 'required', sprintf( __( 'Set these required fields before publishing, or create a draft: %s.', 'leitvia-studio' ), implode( ', ', $missing ) ), $target, 'leitvia/get-content-model' );
+		}
+		return $state;
+	}
+
+	/**
+	 * A rejection when the template is no template of the contract for the post type: page templates for pages,
+	 * single for the other types and single-<type> for its type alone (single-product for products), each only while
+	 * the plugins it requires are active (page-cart needs WooCommerce); null when it fits. Shared by create-content and
+	 * update-content.
+	 *
+	 * @param string               $type     Post type.
+	 * @param string               $template Template slug.
+	 * @param array<string, mixed> $target   Target for the rejection.
+	 */
+	public static function invalid_template( string $type, string $template, array $target ): ?\WP_Error {
+		$known = array_column( (array) ( leitvia_studio_contract()->data()['templates'] ?? array() ), null, 'slug' );
+		$fits  = 'page' === $type ? str_starts_with( $template, 'page' ) : in_array( $template, array( 'single', 'single-' . $type ), true );
+		if ( $fits && isset( $known[ $template ] ) && '' === Recipes::missing( (array) $known[ $template ] ) ) {
+			return null;
+		}
+		return Block_Edit::invalid( 'template', __( 'Use a template of the contract: a page template for pages, a single template for the other types. WooCommerce templates need WooCommerce.', 'leitvia-studio' ), $target, 'leitvia/get-contract' );
+	}
+
+	/**
+	 * Operation of create-content.
+	 *
+	 * @param array<string, mixed> $input Input.
+	 * @return array<string, mixed>|\WP_Error
+	 */
+	public static function describe_create( array $input ) {
+		$type   = (string) ( $input['post_type'] ?? '' );
+		$target = array( 'post' => 0 );
+		if ( ! in_array( $type, self::types(), true ) ) {
+			return Block_Edit::invalid( 'post_type', __( 'Use post, page or a post type of the content model that agents may change.', 'leitvia-studio' ), $target, 'leitvia/get-content-model' );
+		}
+		if ( isset( $input['content'] ) && isset( $input['sections'] ) ) {
+			return Block_Edit::invalid( 'change', __( 'Send either content or sections, not both.', 'leitvia-studio' ), $target );
+		}
+		$sections = isset( $input['sections'] ) ? Build::sections( (array) $input['sections'] ) : array();
+		if ( is_wp_error( $sections ) ) {
+			return $sections;
+		}
+		$status = (string) ( $input['status'] ?? 'draft' );
+		$date   = isset( $input['date'] ) ? self::date( (string) $input['date'] ) : '';
+		$now    = current_time( 'mysql' );
+		if ( null === $date || ( 'future' === $status && ( '' === $date || $date <= $now ) ) || ( 'publish' === $status && $date > $now ) ) {
+			return Block_Edit::invalid( 'date', __( 'Use a valid date. Status future needs a date in the future, a date in the future needs status future.', 'leitvia-studio' ), $target );
+		}
+		$parent = (int) ( $input['parent'] ?? 0 );
+		if ( $parent && ( ! is_post_type_hierarchical( $type ) || get_post_type( $parent ) !== $type || ! Scope::readable( $parent ) ) ) {
+			return Block_Edit::invalid( 'parent', __( 'The parent must be an entry of the same hierarchical post type that agents can read.', 'leitvia-studio' ), $target + array( 'parent' => $parent ) );
+		}
+		$kind = (string) ( $input['kind'] ?? '' );
+		if ( '' !== $kind && 'page' !== $type ) {
+			return Block_Edit::invalid( 'kind', __( 'Only pages have a kind.', 'leitvia-studio' ), $target );
+		}
+		$template = (string) ( $input['template'] ?? '' );
+		$invalid  = '' === $template ? null : self::invalid_template( $type, $template, $target );
+		if ( $invalid ) {
+			return $invalid;
+		}
+		$sources = array();
+		foreach ( (array) ( $input['sources'] ?? array() ) as $url ) {
+			$parts = wp_parse_url( (string) $url );
+			if ( ! is_array( $parts ) || ! in_array( strtolower( (string) ( $parts['scheme'] ?? '' ) ), array( 'http', 'https' ), true ) || empty( $parts['host'] ) ) {
+				return Block_Edit::invalid( 'sources', __( 'Sources must be http or https URLs.', 'leitvia-studio' ), $target );
+			}
+			$sources[] = esc_url_raw( (string) $url );
+		}
+		$media = self::waiting_media( $input, $target );
+		if ( is_wp_error( $media ) ) {
+			return $media;
+		}
+		$seo = isset( $input['seo'] ) ? Seo::texts( (array) $input['seo'], $target ) : array();
+		if ( is_wp_error( $seo ) ) {
+			return $seo;
+		}
+		$notice  = $seo && ! Seo::writable() ? __( 'No SEO plugin Leitvia Studio can write to is active, so the SEO title and description were left out.', 'leitvia-studio' ) : '';
+		$seo     = '' === $notice ? $seo : array();
+		$meta    = array_filter(
+			array(
+				'_wp_page_template'  => $template,
+				'_leitvia_page_kind' => $kind,
+				self::AI_META        => empty( $input['ai_generated'] ) ? '' : '1',
+				self::SOURCES_META   => $sources,
+			)
+		);
+		$target += array( 'post_type' => $type ) + ( '' !== $media ? array( 'media' => $media ) : array() );
+		return array(
+			'area'   => 'content',
+			'target' => $target,
+			'kinds'  => in_array( $kind, \LeitviaStudio\Gateway\Autonomy::LEGAL_PAGES, true ) ? array( 'legal' ) : array(),
+			'notice' => $notice,
+			'change' => static function ( array $state ) use ( $input, $sections, $status, $date, $parent, $meta, $type, $seo ) {
+				$content = $sections ? Build::compose( $sections ) : (string) ( $input['content'] ?? '' );
+				if ( is_wp_error( $content ) ) {
+					return $content;
+				}
+				$state = array(
+					'post_title'   => (string) $input['title'],
+					'post_content' => $content,
+					'post_excerpt' => (string) ( $input['excerpt'] ?? '' ),
+					'post_name'    => (string) ( $input['slug'] ?? '' ),
+					'post_parent'  => $parent,
+					'post_status'  => $status,
+					'post_date'    => (string) $date,
+					'terms'        => array_fill_keys( self::taxonomies( $type ), array() ),
+					'meta_input'   => array_fill_keys( array_keys( self::fields( $type ) ), '' ) + ( post_type_supports( $type, 'thumbnail' ) ? array( '_thumbnail_id' => 0 ) : array() ),
+					'rows'         => array_fill_keys( array_keys( self::repeaters( $type ) ), array() ),
+				) + array_intersect_key( $input, array( 'comment_status' => true ) ) + $state;
+				$state = self::change( $state, array_diff_key( $input, array( 'date' => true ) ), array( 'post' => 0 ) );
+				if ( is_wp_error( $state ) ) {
+					return $state;
+				}
+				$missing = self::missing( $type, $state );
+				if ( $missing ) {
+					/* translators: %s: field labels */
+					return Block_Edit::invalid( 'required', sprintf( __( 'Set these required fields before publishing, or create a draft: %s.', 'leitvia-studio' ), implode( ', ', $missing ) ), array( 'post' => 0 ), 'leitvia/get-content-model' );
+				}
+				$state = Seo::write_texts( $state, $seo, array( 'post' => 0 ) );
+				if ( is_wp_error( $state ) ) {
+					return $state;
+				}
+				$state['meta_input'] = array_filter( (array) $state['meta_input'], static fn( $value ): bool => ! in_array( $value, array( '', 0, null, array() ), true ) ) + $meta;
+				$state['terms']      = array_filter( (array) $state['terms'] );
+				$state['rows']       = array_filter( (array) $state['rows'] );
+				return array_filter( $state, static fn( $value, string $key ): bool => ! in_array( $key, array( 'post_date', 'terms', 'meta_input', 'rows' ), true ) || ( array() !== $value && '' !== $value ), ARRAY_FILTER_USE_BOTH );
+			},
+		);
+	}
+
+	/**
+	 * Labels of required fields without a value when the state is public, else none.
+	 *
+	 * @param string               $type  Post type.
+	 * @param array<string, mixed> $state State.
+	 * @return list<string>
+	 */
+	private static function missing( string $type, array $state ): array {
+		if ( ! in_array( $state['post_status'], array( 'publish', 'future' ), true ) ) {
+			return array();
+		}
+		$missing = array();
+		foreach ( self::fields( $type ) as $key => $field ) {
+			if ( ! empty( $field['required'] ) && in_array( $state['meta_input'][ $key ] ?? '', array( '', null ), true ) ) {
+				$missing[] = (string) ( $field['label'] ?? $key );
+			}
+		}
+		return $missing;
+	}
+
+	/**
+	 * File name of the image of add-media the featured image names, '' when it names none; a rejection when no image
+	 * with that name waits in the package of the key.
+	 *
+	 * @param array<string, mixed> $input  Input.
+	 * @param array<string, mixed> $target Target for rejections.
+	 * @return string|\WP_Error
+	 */
+	private static function waiting_media( array $input, array $target ) {
+		$file = sanitize_file_name( (string) ( $input['featured_image']['file'] ?? '' ) );
+		if ( '' === $file ) {
+			return '';
+		}
+		$package = '' !== (string) ( $input['package'] ?? '' ) ? Packages::find( (string) $input['package'] ) : 0;
+		foreach ( $package ? Packages::operations( $package ) : array() as $entry ) {
+			if ( 'leitvia/add-media' === ( $entry['ability'] ?? '' ) && ! isset( $entry['applied'] ) && str_starts_with( (string) ( $entry['state']['post_mime_type'] ?? '' ), 'image/' ) && wp_basename( (string) ( $entry['state']['file'] ?? '' ) ) === $file ) {
+				return $file;
+			}
+		}
+		return Block_Edit::invalid( 'featured_image', __( 'No image with this file name waits in the package of this key. Add it with leitvia/add-media and the same package key first, or use the ID of an image of the library.', 'leitvia-studio' ), $target, 'leitvia/add-media' );
+	}
+
+	/**
+	 * The user as author of a post of the type: someone who may edit the type, on a type with authors. Giving a post to
+	 * someone else takes edit_others_posts, as in the editor.
+	 *
+	 * @param string               $type   Post type.
+	 * @param int                  $user   User ID.
+	 * @param array<string, mixed> $target Target for rejections.
+	 * @return int|\WP_Error
+	 */
+	private static function author( string $type, int $user, array $target ) {
+		$object = get_post_type_object( $type );
+		if ( ! $object || ! post_type_supports( $type, 'author' ) ) {
+			return Block_Edit::invalid( 'author', __( 'This post type has no author.', 'leitvia-studio' ), $target );
+		}
+		if ( ! get_userdata( $user ) || ! user_can( $user, $object->cap->edit_posts ) ) {
+			return Block_Edit::invalid( 'author', __( 'The author must be a user of this site who may edit this post type. Take the ID from author in leitvia/list-content.', 'leitvia-studio' ), $target + array( 'author' => $user ), 'leitvia/list-content' );
+		}
+		if ( get_current_user_id() !== $user && ! current_user_can( $object->cap->edit_others_posts ) ) {
+			return Rejection::make( 'leitvia_forbidden', __( 'Your user may not give content to another author.', 'leitvia-studio' ), 403, 'capability', $target, '', 'never' );
+		}
+		return $user;
+	}
+
+	/**
+	 * Term IDs, and names of new terms, for a taxonomy of the state. New terms of a hierarchical taxonomy need edit_terms,
+	 * as in core; they are added when the post is written, see set_terms(), so a change package shows them by name.
+	 *
+	 * @param string               $taxonomy Taxonomy.
+	 * @param array<mixed>         $values   IDs, names or slugs.
+	 * @param array<string, mixed> $state    State.
+	 * @param array<string, mixed> $target   Target for rejections.
+	 * @return list<int|string>|\WP_Error
+	 */
+	private static function terms( string $taxonomy, array $values, array $state, array $target ) {
+		$object = get_taxonomy( $taxonomy );
+		if ( ! $object || ! isset( $state['terms'][ $taxonomy ] ) ) {
+			return Block_Edit::invalid( 'taxonomy', __( 'The post type has no taxonomy of this name that agents may set.', 'leitvia-studio' ), $target + array( 'taxonomy' => $taxonomy ), 'leitvia/get-content-model' );
+		}
+		if ( ! current_user_can( $object->cap->assign_terms ) ) {
+			return Rejection::make( 'leitvia_forbidden', __( 'Your user may not assign terms of this taxonomy.', 'leitvia-studio' ), 403, 'capability', $target + array( 'taxonomy' => $taxonomy ), '', 'never' );
+		}
+		$ids = array();
+		$new = array();
+		foreach ( $values as $value ) {
+			$term = is_int( $value ) ? get_term( $value, $taxonomy ) : get_term_by( 'name', (string) $value, $taxonomy );
+			$term = $term instanceof \WP_Term || is_int( $value ) ? $term : get_term_by( 'slug', sanitize_title( (string) $value ), $taxonomy );
+			if ( $term instanceof \WP_Term ) {
+				$ids[] = $term->term_id;
+			} elseif ( is_int( $value ) ) {
+				/* translators: %d: term ID */
+				return Block_Edit::invalid( 'term', sprintf( __( 'There is no term with the ID %d. Send a name to create a new term.', 'leitvia-studio' ), $value ), $target + array( 'taxonomy' => $taxonomy ) );
+			} elseif ( $object->hierarchical && ! current_user_can( $object->cap->edit_terms ) ) {
+				/* translators: %s: term as sent */
+				return Rejection::make( 'leitvia_forbidden', sprintf( __( 'Your user may not create the term %s. Use an existing term.', 'leitvia-studio' ), (string) $value ), 403, 'capability', $target + array( 'taxonomy' => $taxonomy ), '', 'never' );
+			} else {
+				$new[] = trim( (string) $value );
+			}
+		}
+		$ids = array_values( array_unique( $ids ) );
+		sort( $ids );
+		return array_merge( $ids, array_values( array_unique( array_filter( $new ) ) ) );
+	}
+
+	/**
+	 * Valid and sanitized value of a field of the content model; null empties it. Relations take posts of the target
+	 * type the user may read, image fields images of the library.
+	 *
+	 * @param string               $type   Post type.
+	 * @param string               $key    Meta key.
+	 * @param array<string, mixed> $field  Field or relation of the content model.
+	 * @param mixed                $value  Value.
+	 * @param array<string, mixed> $target Target for rejections.
+	 * @return mixed|\WP_Error
+	 */
+	private static function field( string $type, string $key, array $field, $value, array $target ) {
+		if ( null === $value ) {
+			return '';
+		}
+		$target += array( 'field' => $key );
+		$schema  = get_registered_meta_keys( 'post', $type )[ $key ]['show_in_rest']['schema'] ?? null;
+		$valid   = is_array( $schema ) ? rest_validate_value_from_schema( $value, $schema, $key ) : false;
+		if ( true !== $valid ) {
+			$message = is_wp_error( $valid ) ? $valid->get_error_message() : __( 'The field cannot be set.', 'leitvia-studio' );
+			return Block_Edit::invalid( 'field', $message, $target, 'leitvia/get-content-model' );
+		}
+		$value = rest_sanitize_value_from_schema( $value, (array) $schema, $key );
+		if ( 'relation' === $field['type'] ) {
+			foreach ( (array) $value as $id ) {
+				if ( get_post_type( (int) $id ) !== ( $field['to'] ?? '' ) || ! Scope::readable( (int) $id ) ) {
+					return Block_Edit::invalid( 'field', __( 'A related ID is no entry of the target type that agents can read.', 'leitvia-studio' ), $target + array( 'related' => (int) $id ) );
+				}
+			}
+		}
+		if ( 'image' === $field['type'] && $value && ( ! wp_attachment_is_image( (int) $value ) || ! Scope::readable( (int) $value ) ) ) {
+			return Block_Edit::invalid( 'field', __( 'The ID is no image of the media library.', 'leitvia-studio' ), $target );
+		}
+		return $value;
+	}
+
+	/**
+	 * A rejection when the image is no image of the library or has no alt text that passes the check, unless it is
+	 * marked as decorative; else null.
+	 *
+	 * @param int                  $image      Attachment ID.
+	 * @param bool                 $decorative Whether the image only decorates.
+	 * @param array<string, mixed> $target     Target for rejections.
+	 */
+	private static function invalid_image( int $image, bool $decorative, array $target ): ?\WP_Error {
+		if ( ! wp_attachment_is_image( $image ) || ! Scope::readable( $image ) ) {
+			return Block_Edit::invalid( 'featured_image', __( 'The ID is no image of the media library.', 'leitvia-studio' ), $target );
+		}
+		$alt      = $decorative ? '' : trim( (string) get_post_meta( $image, '_wp_attachment_image_alt', true ) );
+		$findings = Content_Checks::alt_text( Build::image_markup( wp_basename( (string) get_attached_file( $image ) ), $alt, $decorative ), array( 'post_type' => 'page' ) );
+		if ( ! $findings ) {
+			return null;
+		}
+		return Rejection::make( 'leitvia_check_failed', __( 'The featured image needs alt text that describes it. Set it with leitvia/set-alt-text, or mark the image as decorative.', 'leitvia-studio' ), 422, 'checks', $target, 'leitvia/set-alt-text', 'once', array( 'findings' => array_map( static fn( array $finding ): array => array( 'image' => $image ) + $finding, $findings ) ) );
+	}
+
+	/**
+	 * Date as Y-m-d H:i:s from YYYY-MM-DD with optional time, null when it is no valid date.
+	 *
+	 * @param string $value Date.
+	 */
+	private static function date( string $value ): ?string {
+		$value = str_replace( 'T', ' ', trim( $value ) );
+		$value = 10 === strlen( $value ) ? $value . ' 00:00:00' : ( 16 === strlen( $value ) ? $value . ':00' : $value );
+		$date  = \DateTimeImmutable::createFromFormat( 'Y-m-d H:i:s', $value, wp_timezone() );
+		return $date && $date->format( 'Y-m-d H:i:s' ) === $value ? $value : null;
+	}
+
+	/**
+	 * Output of list-content.
+	 *
+	 * @param array<string, mixed> $input Input.
+	 * @return array<string, mixed>|\WP_Error
+	 */
+	public static function list( array $input ) {
+		$type  = (string) ( $input['post_type'] ?? '' );
+		$types = '' === $type ? self::types() : array_intersect( array( $type ), self::types() );
+		if ( ! $types ) {
+			return Block_Edit::invalid( 'post_type', __( 'Use post, page or a post type of the content model that agents may read.', 'leitvia-studio' ), array(), 'leitvia/get-content-model' );
+		}
+		$status = (string) ( $input['status'] ?? 'any' );
+		$args   = array(
+			'post_type'   => array_values( $types ),
+			'post_status' => 'any' === $status ? self::LIST_STATUSES : array( $status ),
+			'date_query'  => array_values(
+				array_filter(
+					array(
+						isset( $input['since'] ) ? array(
+							'column' => 'post_modified',
+							'after'  => self::date( (string) $input['since'] ),
+						) : null,
+						isset( $input['after'] ) ? array( 'after' => self::date( (string) $input['after'] ) ) : null,
+					)
+				)
+			),
+		);
+		$query  = self::query( $args, $input );
+		$waits  = self::waiting();
+		$items  = array();
+		foreach ( $query['posts'] as $post ) {
+			$terms = array();
+			foreach ( self::taxonomies( $post->post_type ) as $taxonomy ) {
+				$names = wp_get_object_terms( $post->ID, $taxonomy, array( 'fields' => 'names' ) );
+				if ( is_array( $names ) && $names ) {
+					$terms[ $taxonomy ] = $names;
+				}
+			}
+			$state   = self::state( $post->ID, $post->post_type );
+			$fields  = array_intersect_key( (array) ( $state['meta_input'] ?? array() ), self::fields( $post->post_type ) );
+			$rows    = array_filter( (array) ( $state['rows'] ?? array() ) );
+			$excerpt = '' !== $post->post_excerpt ? $post->post_excerpt : wp_strip_all_tags( excerpt_remove_blocks( strip_shortcodes( $post->post_content ) ) );
+			$items[] = array(
+				'id'          => $post->ID,
+				'type'        => $post->post_type,
+				'status'      => $post->post_status,
+				'title'       => $post->post_title,
+				'slug'        => $post->post_name,
+				'date'        => $post->post_date,
+				'modified'    => $post->post_modified,
+				'author'      => (int) $post->post_author,
+				'author_name' => \LeitviaStudio\Model\Author_Name::of( (int) $post->post_author ),
+				'excerpt'     => wp_trim_words( $excerpt, 40, '…' ),
+				'terms'       => (object) $terms,
+				'link'        => (string) get_permalink( $post ),
+				'hash'        => Hashes::document( $post->ID ),
+				'package'     => $waits[ $post->ID ] ?? null,
+			) + ( $fields ? array( 'fields' => $fields ) : array() ) + ( $rows ? array( 'rows' => $rows ) : array() );
+		}
+		return array(
+			'items' => $items,
+			'total' => $query['total'],
+			'pages' => $query['pages'],
+		);
+	}
+
+	/**
+	 * Output of list-media.
+	 *
+	 * @param array<string, mixed> $input Input.
+	 * @return array<string, mixed>
+	 */
+	public static function media( array $input ): array {
+		$args = array(
+			'post_type'      => 'attachment',
+			'post_status'    => 'inherit',
+			'post_mime_type' => (string) ( $input['mime'] ?? '' ),
+			'date_query'     => isset( $input['after'] ) ? array( array( 'after' => self::date( (string) $input['after'] ) ) ) : array(),
+		);
+		if ( ! empty( $input['include'] ) ) {
+			$args['post__in'] = wp_parse_id_list( (array) $input['include'] );
+			$args['orderby']  = 'post__in';
+		}
+		// The search of core finds attachments by file name (_wp_attached_file) only with this filter, as the media library does.
+		add_filter( 'wp_allow_query_attachment_by_filename', '__return_true', 99 );
+		try {
+			$query = self::query( $args, $input );
+		} finally {
+			remove_filter( 'wp_allow_query_attachment_by_filename', '__return_true', 99 );
+		}
+		$items = array();
+		foreach ( $query['posts'] as $post ) {
+			$meta    = wp_get_attachment_metadata( $post->ID );
+			$items[] = array(
+				'id'       => $post->ID,
+				'url'      => (string) wp_get_attachment_url( $post->ID ),
+				'filename' => wp_basename( (string) get_attached_file( $post->ID ) ),
+				'mime'     => $post->post_mime_type,
+				'filesize' => (int) ( $meta['filesize'] ?? wp_filesize( (string) get_attached_file( $post->ID ) ) ),
+				'alt'      => (string) get_post_meta( $post->ID, '_wp_attachment_image_alt', true ),
+				'width'    => (int) ( $meta['width'] ?? 0 ),
+				'height'   => (int) ( $meta['height'] ?? 0 ),
+				'hash'     => Hashes::document( $post->ID ),
+			);
+		}
+		return array(
+			'items' => $items,
+			'total' => $query['total'],
+			'pages' => $query['pages'],
+		);
+	}
+
+	/**
+	 * Posts of a query, newest first, with search, limit and page of the input; only posts agents may read, so items,
+	 * total and pages agree. Only unpublished posts can be closed to a user who may read at all, so the query leaves out
+	 * those one by one.
+	 * ponytail: an attachment of an unreadable draft still counts in total; probe the library too if that ever matters.
+	 *
+	 * @param array<string, mixed> $args  Query arguments.
+	 * @param array<string, mixed> $input Input.
+	 * @return array{posts: list<\WP_Post>, total: int, pages: int}
+	 */
+	private static function query( array $args, array $input ): array {
+		$args += array(
+			'has_password'           => false,
+			'posts_per_page'         => (int) ( $input['limit'] ?? 20 ),
+			'paged'                  => max( 1, (int) ( $input['page'] ?? 1 ) ),
+			'orderby'                => array(
+				'date' => 'DESC',
+				'ID'   => 'DESC',
+			),
+			'ignore_sticky_posts'    => true,
+			'update_post_term_cache' => true,
+		);
+		if ( '' !== (string) ( $input['search'] ?? '' ) ) {
+			$args['s'] = (string) $input['search'];
+		}
+		$open = array_values( array_diff( (array) ( $args['post_status'] ?? array() ), array( 'publish', 'inherit' ) ) );
+		if ( $open ) {
+			$probe                = new \WP_Query(
+				array(
+					'post_status'    => $open,
+					'fields'         => 'ids',
+					'posts_per_page' => -1,
+					'no_found_rows'  => true,
+				) + $args
+			);
+			$args['post__not_in'] = array_values( array_filter( wp_parse_id_list( (array) $probe->posts ), static fn( int $id ): bool => ! Scope::readable( $id ) ) ); // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_post__not_in
+		}
+		$query = new \WP_Query( $args );
+		$posts = array_values( array_filter( (array) $query->posts, static fn( $post ): bool => $post instanceof \WP_Post && Scope::readable( $post ) ) );
+		return array(
+			'posts' => $posts,
+			'total' => (int) $query->found_posts,
+			'pages' => (int) $query->max_num_pages,
+		);
+	}
+
+	/**
+	 * ID of the open change package that waits for each post, by post ID: the packages of the user, all of them for a
+	 * user with manage_options, as list-packages shows them.
+	 *
+	 * @return array<int, int>
+	 */
+	private static function waiting(): array {
+		$author = current_user_can( 'manage_options' ) ? 0 : get_current_user_id();
+		$waits  = array();
+		foreach ( array( 'open', 'partial' ) as $state ) {
+			foreach ( Packages::all( $author, $state ) as $package ) {
+				foreach ( Packages::operations( (int) $package['id'] ) as $entry ) {
+					$post = (int) ( $entry['target']['post'] ?? 0 );
+					if ( $post && ! isset( $entry['applied'] ) ) {
+						$waits[ $post ] = $waits[ $post ] ?? (int) $package['id'];
+					}
+				}
+			}
+		}
+		return $waits;
+	}
+
+	/**
+	 * Output of get-site-health, or leitvia_forbidden for a user who may not view the Site Health checks of core
+	 * (install_plugins, a super admin in a network) and has not the agent role. Versions and pending updates show
+	 * where a site is open to attack, so editors and other roles with edit_theme_options do not get them; an agent
+	 * user exists only because an administrator made one to look after the site.
+	 *
+	 * @return array<string, mixed>|\WP_Error
+	 */
+	public static function health() {
+		if ( ! current_user_can( 'view_site_health_checks' ) && ! Gateway::is_agent() ) {
+			return Rejection::make( 'leitvia_forbidden', __( 'Your user may not read the versions of this site.', 'leitvia-studio' ), 403, 'capability', array(), '', 'never' );
+		}
+		require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		$plugins_update = get_site_transient( 'update_plugins' );
+		$themes_update  = get_site_transient( 'update_themes' );
+		$core_update    = get_site_transient( 'update_core' );
+		$new            = static fn( $transient, string $key ): ?string => is_object( $transient ) && isset( $transient->response[ $key ] ) ? (string) ( (array) $transient->response[ $key ] )['new_version'] : null;
+		$plugins        = array();
+		foreach ( get_plugins() as $file => $data ) {
+			$plugins[] = array(
+				'file'    => $file,
+				'name'    => (string) $data['Name'],
+				'version' => (string) $data['Version'],
+				'active'  => is_plugin_active( $file ),
+				'update'  => $new( $plugins_update, $file ),
+			);
+		}
+		$theme  = wp_get_theme();
+		$parent = $theme->parent();
+		$core   = null;
+		foreach ( is_object( $core_update ) ? (array) ( $core_update->updates ?? array() ) : array() as $offer ) {
+			if ( 'upgrade' === ( $offer->response ?? '' ) ) {
+				$core = (string) $offer->current;
+				break;
+			}
+		}
+		return array(
+			'wordpress' => array(
+				'version' => (string) get_bloginfo( 'version' ),
+				'update'  => $core,
+			),
+			'php'       => PHP_VERSION,
+			'theme'     => array(
+				'slug'    => $theme->get_stylesheet(),
+				'name'    => (string) $theme->get( 'Name' ),
+				'version' => (string) $theme->get( 'Version' ),
+				'update'  => $new( $themes_update, $theme->get_stylesheet() ),
+				'parent'  => $parent ? (string) $parent->get( 'Name' ) : null,
+			),
+			'plugins'   => $plugins,
+			'checked'   => is_object( $plugins_update ) && isset( $plugins_update->last_checked ) ? gmdate( 'Y-m-d H:i:s', (int) $plugins_update->last_checked ) : null,
+		);
+	}
+
+	/**
+	 * Note before a text an agent marked as written with AI, see AI_META. Runs on the_content; not in excerpts.
+	 *
+	 * @param string $content Content.
+	 */
+	public static function note( $content ): string {
+		$id = (int) get_the_ID();
+		if ( ! $id || ! get_post_meta( $id, self::AI_META, true ) || doing_filter( 'get_the_excerpt' ) ) {
+			return (string) $content;
+		}
+		/**
+		 * Filters the note before a text written with AI; an empty string hides it.
+		 *
+		 * @param string $note    Text of the note.
+		 * @param int    $post_id Post ID.
+		 */
+		$note = (string) apply_filters( 'leitvia_studio_ai_note', __( 'This text was written with the help of AI.', 'leitvia-studio' ), $id );
+		return ( '' === $note ? '' : '<p class="leitvia-ai-note">' . esc_html( $note ) . '</p>' ) . $content;
+	}
+}
