@@ -414,6 +414,73 @@ return array(
 		'editorScript' => 'file:./index.js',
 		'style' => 'file:./style-index.css'
 	),
+	'consent-embed' => array(
+		'$schema' => 'https://schemas.wp.org/trunk/block.json',
+		'apiVersion' => 3,
+		'name' => 'leitvia/consent-embed',
+		'version' => '0.1.0',
+		'title' => 'Embed behind consent',
+		'category' => 'leitvia',
+		'icon' => 'shield',
+		'description' => 'Content of another provider in an iframe, such as a configurator or a booking tool, that loads only after the visitor agrees.',
+		'keywords' => array(
+			'iframe',
+			'embed',
+			'consent',
+			'privacy',
+			'gdpr'
+		),
+		'textdomain' => 'leitvia-studio',
+		'attributes' => array(
+			'url' => array(
+				'type' => 'string',
+				'default' => ''
+			),
+			'title' => array(
+				'type' => 'string',
+				'default' => ''
+			),
+			'aspectRatio' => array(
+				'type' => 'string',
+				'enum' => array(
+					'16/9',
+					'4/3',
+					'1/1',
+					'9/16',
+					'fixed'
+				),
+				'default' => '16/9'
+			),
+			'height' => array(
+				'type' => 'integer',
+				'default' => 600
+			),
+			'previewId' => array(
+				'type' => 'integer',
+				'default' => 0
+			)
+		),
+		'supports' => array(
+			'html' => false,
+			'align' => array(
+				'wide',
+				'full'
+			),
+			'interactivity' => true,
+			'spacing' => array(
+				'margin' => true
+			)
+		),
+		'example' => array(
+			'attributes' => array(
+				'url' => 'https://planner.example.com/embed',
+				'title' => 'Kitchen planner'
+			)
+		),
+		'editorScript' => 'file:./index.js',
+		'style' => 'file:./style-index.css',
+		'viewScriptModule' => '@leitvia/consent'
+	),
 	'consent-settings' => array(
 		'$schema' => 'https://schemas.wp.org/trunk/block.json',
 		'apiVersion' => 3,
