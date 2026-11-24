@@ -38,6 +38,27 @@ final class Dtcg {
 		'wide'    => array( 'wideSize', 60, 100 ),
 	);
 
+	/**
+	 * Optional roles of the group fontWeight: token => key of settings.custom.fontWeight, which core prints as
+	 * --wp--custom--font-weight--<key>. heading sets every heading, heading-s h3 and card titles, eyebrow the block
+	 * style Eyebrow of the theme, which reads them with its own weights as fallback. Without them the weights of the
+	 * theme or the style variation stay.
+	 */
+	public const WEIGHTS = array(
+		'heading'   => 'heading',
+		'heading-s' => 'headingS',
+		'eyebrow'   => 'eyebrow',
+	);
+
+	/**
+	 * Optional token iconStroke: the line width of stroke icons (leitvia/icon, icon list) on the 24 grid of Lucide, a
+	 * number from ICON_STROKE_MIN to ICON_STROKE_MAX, written as settings.custom.iconStroke, which core prints as
+	 * --wp--custom--icon-stroke. Without it the icons keep the width 2 of Lucide.
+	 */
+	public const ICON_STROKE     = 'iconStroke';
+	public const ICON_STROKE_MIN = 1;
+	public const ICON_STROKE_MAX = 3;
+
 	public const MAX_BYTES     = 512 * 1024;
 	public const MAX_DEPTH     = 32;
 	private const ALIAS_DEPTH  = 10;
@@ -107,6 +128,23 @@ final class Dtcg {
 					);
 				}
 			}
+		}
+		// The weights a set wrote (the theme sets none), so a copy of the active set keeps them.
+		foreach ( self::WEIGHTS as $slug => $key ) {
+			$weight = $settings['custom']['fontWeight'][ $key ] ?? null;
+			if ( is_numeric( $weight ) && (int) $weight >= 100 && (int) $weight <= 900 ) {
+				$doc['fontWeight'][ $slug ] = array(
+					'$type'  => 'fontWeight',
+					'$value' => (int) $weight,
+				);
+			}
+		}
+		$stroke = $settings['custom'][ self::ICON_STROKE ] ?? null;
+		if ( is_numeric( $stroke ) && (float) $stroke >= self::ICON_STROKE_MIN && (float) $stroke <= self::ICON_STROKE_MAX ) {
+			$doc[ self::ICON_STROKE ] = array(
+				'$type'  => 'number',
+				'$value' => self::number( (string) $stroke ),
+			);
 		}
 		// The widths only when they differ from theme.json, so an export of the theme keeps following the theme.
 		$theme = (array) ( \WP_Theme_JSON_Resolver::get_theme_data()->get_settings()['layout'] ?? array() );
@@ -243,7 +281,73 @@ final class Dtcg {
 		if ( is_wp_error( $layout ) ) {
 			return $layout;
 		}
-		return $settings + ( $layout ? array( 'layout' => $layout ) : array() );
+		$weights = self::weights( $doc['fontWeight'] ?? null, array_key_exists( 'fontWeight', $doc ) );
+		if ( is_wp_error( $weights ) ) {
+			return $weights;
+		}
+		$stroke = self::icon_stroke( $doc[ self::ICON_STROKE ] ?? null, array_key_exists( self::ICON_STROKE, $doc ) );
+		if ( is_wp_error( $stroke ) ) {
+			return $stroke;
+		}
+		$custom = ( $weights ? array( 'fontWeight' => $weights ) : array() ) + ( null !== $stroke ? array( self::ICON_STROKE => $stroke ) : array() );
+		return $settings + ( $layout ? array( 'layout' => $layout ) : array() ) + ( $custom ? array( 'custom' => $custom ) : array() );
+	}
+
+	/**
+	 * Line width of the token iconStroke, null without it: a number token from ICON_STROKE_MIN to ICON_STROKE_MAX.
+	 *
+	 * @param mixed $token Resolved node iconStroke.
+	 * @param bool  $given Whether the document has the node.
+	 * @return int|float|null|WP_Error
+	 */
+	private static function icon_stroke( $token, bool $given ) {
+		if ( ! $given ) {
+			return null;
+		}
+		$value = is_array( $token ) ? ( $token['$value'] ?? null ) : null;
+		if ( ! is_array( $token ) || ( isset( $token['$type'] ) && 'number' !== $token['$type'] ) || ! ( is_int( $value ) || is_float( $value ) ) || $value < self::ICON_STROKE_MIN || $value > self::ICON_STROKE_MAX ) {
+			return self::error(
+				'icon_stroke',
+				/* translators: 1: token, iconStroke, 2: smallest width, 3: largest width. */
+				__( 'The token %1$s must be a number token from %2$s to %3$s, the line width of the icons.', 'leitvia-studio' ),
+				self::ICON_STROKE,
+				(string) self::ICON_STROKE_MIN,
+				(string) self::ICON_STROKE_MAX
+			);
+		}
+		return $value;
+	}
+
+	/**
+	 * Font weights of the group fontWeight (WEIGHTS) by key of settings.custom.fontWeight, empty without it. A weight is
+	 * a number from 100 to 900, as DTCG writes it.
+	 *
+	 * @param mixed $group Resolved node fontWeight.
+	 * @param bool  $given Whether the document has the node.
+	 * @return array<string, string>|WP_Error
+	 */
+	private static function weights( $group, bool $given ) {
+		if ( ! $given ) {
+			return array();
+		}
+		if ( ! is_array( $group ) || array_key_exists( '$value', $group ) ) {
+			/* translators: %s: token group, fontWeight. */
+			return self::error( 'weight_group', __( '%s must be a group of fontWeight tokens, not a single token.', 'leitvia-studio' ), 'fontWeight' );
+		}
+		$weights = array();
+		foreach ( self::tokens( $group ) as $slug => $token ) {
+			if ( ! isset( self::WEIGHTS[ $slug ] ) ) {
+				/* translators: %s: token path, for example color.brand. */
+				return self::error( 'unknown_role', __( 'The token %s is not a role of the theme contract.', 'leitvia-studio' ), "fontWeight.$slug" );
+			}
+			$value = $token['$value'] ?? null;
+			if ( ( isset( $token['$type'] ) && 'fontWeight' !== $token['$type'] ) || ! is_int( $value ) || $value < 100 || $value > 900 ) {
+				/* translators: %s: token path, for example fontWeight.heading. */
+				return self::error( 'weight_range', __( 'The token %s must be a fontWeight, a whole number from 100 to 900.', 'leitvia-studio' ), "fontWeight.$slug" );
+			}
+			$weights[ self::WEIGHTS[ $slug ] ] = (string) $value;
+		}
+		return $weights;
 	}
 
 	/**

@@ -17,7 +17,8 @@ defined( 'ABSPATH' ) || exit;
 /**
  * Prints one JSON-LD block in the head, always an @graph: on single posts the article (NewsArticle for news posts, see
  * is_news(), else BlogPosting) with author and publisher plus a BreadcrumbList; on the posts page and on category and
- * tag archives a CollectionPage listing the posts of the page, on the archives with a BreadcrumbList; a ProfilePage on
+ * tag archives a CollectionPage listing the posts of the page, on the archives with a BreadcrumbList; on pages a
+ * BreadcrumbList through their parents or hubs and the Service they offer (Seo\Cluster); a ProfilePage on
  * author archives; on the front page a WebSite that names the organization by @id and the organization as a node of
  * its own, an Organization or a LocalBusiness with address, opening hours and profiles from the settings
  * (Organization). Off with the setting news_schema and whenever an SEO plugin is active, so a page never carries two
@@ -34,6 +35,11 @@ final class Schema {
 	 * Smallest width of an original that stands in for missing crops, the width of the crops in Image_Sizes.
 	 */
 	public const IMAGE_MIN_WIDTH = 1200;
+
+	/**
+	 * Longest headline Google asks for in article structured data, in characters.
+	 */
+	public const HEADLINE_MAX = 110;
 
 	/**
 	 * Items of the breadcrumbs block of this request, see remember_breadcrumbs().
@@ -74,6 +80,8 @@ final class Schema {
 			$nodes = array( self::collection_page( null ) );
 		} elseif ( ( is_category() || is_tag() ) && $object instanceof WP_Term ) {
 			$nodes = array( self::collection_page( $object ), self::breadcrumbs( $object ) );
+		} elseif ( is_page() && $object instanceof WP_Post ) {
+			$nodes = array_values( array_filter( array( self::is_article_page( $object ) ? self::article( $object ) : null, \LeitviaStudio\Seo\Cluster::trail( $object ), \LeitviaStudio\Seo\Cluster::service_node( $object, self::organization() ) ) ) );
 		}
 		// The trail the page shows wins over the computed one and gives pages and entries of other types theirs.
 		$visible = is_front_page() ? null : self::visible_breadcrumbs();
@@ -108,7 +116,34 @@ final class Schema {
 	}
 
 	/**
-	 * NewsArticle for news posts (is_news()), else BlogPosting.
+	 * Whether a page is an article under a page address: composed with the page frame article or given the template
+	 * page-article. It shows author and dates as a post does, and its structured data is an Article.
+	 *
+	 * @param WP_Post $post Page.
+	 */
+	public static function is_article_page( WP_Post $post ): bool {
+		return 'page' === $post->post_type && ( 'article' === get_post_meta( $post->ID, \LeitviaStudio\Gateway\Composition::FRAME_META, true ) || 'page-article' === get_page_template_slug( $post ) );
+	}
+
+	/**
+	 * A page with the frame article and the default template takes the template page-article of the theme, when the
+	 * theme has one: set-page-structure can mark a page as an article without touching its template. Runs on
+	 * page_template_hierarchy.
+	 *
+	 * @param mixed $templates Template candidates.
+	 * @return mixed
+	 */
+	public static function article_page_template( $templates ) {
+		$post = get_queried_object();
+		if ( ! is_array( $templates ) || ! $post instanceof WP_Post || '' !== get_page_template_slug( $post ) || ! self::is_article_page( $post ) ) {
+			return $templates;
+		}
+		array_unshift( $templates, 'page-article.php' );
+		return $templates;
+	}
+
+	/**
+	 * NewsArticle for news posts (is_news()), Article for an article page (is_article_page()), else BlogPosting.
 	 *
 	 * @param WP_Post $post Post.
 	 * @return array<string, mixed>
@@ -116,8 +151,8 @@ final class Schema {
 	public static function article( WP_Post $post ): array {
 		$url  = (string) get_permalink( $post );
 		$data = array(
-			'@type'               => self::is_news( $post ) ? 'NewsArticle' : 'BlogPosting',
-			'headline'            => self::text( get_the_title( $post ) ),
+			'@type'               => self::is_news( $post ) ? 'NewsArticle' : ( 'page' === $post->post_type ? 'Article' : 'BlogPosting' ),
+			'headline'            => self::headline( self::text( get_the_title( $post ) ) ),
 			'url'                 => $url,
 			'mainEntityOfPage'    => array(
 				'@type' => 'WebPage',
@@ -128,11 +163,11 @@ final class Schema {
 			'dateModified'        => get_the_modified_date( 'c', $post ),
 			'inLanguage'          => self::language( self::locale( $post ) ),
 			'isAccessibleForFree' => true,
-			'author'              => array( self::person( (int) $post->post_author ) ),
+			'author'              => array( self::author( $post ) ),
 			'publisher'           => self::organization(),
 		);
 		// An account that carries the name of the organization writes for it: the author is the organization, no person.
-		if ( 0 === strcasecmp( $data['author'][0]['name'], (string) $data['publisher']['name'] ) ) {
+		if ( 0 === strcasecmp( (string) $data['author'][0]['name'], (string) $data['publisher']['name'] ) ) {
 			$data['author'] = array( array( '@id' => Organization::id() ) );
 		}
 		$excerpt = self::text( $post->post_excerpt );
@@ -368,10 +403,95 @@ final class Schema {
 	}
 
 	/**
-	 * Person with name, author page and biography when there is one.
+	 * Post meta with the name of an author without an account, from a migration (leitvia/import-post author_name).
+	 */
+	public const AUTHOR_NAME_META = '_leitvia_author_name';
+
+	/**
+	 * Post meta with the ID of a page about the author of AUTHOR_NAME_META (leitvia/update-content author_page).
+	 */
+	public const AUTHOR_PAGE_META = '_leitvia_author_page';
+
+	/**
+	 * A headline of at most HEADLINE_MAX characters: a longer title is cut at the last word that fits, with an
+	 * ellipsis.
+	 *
+	 * @param string $title Plain title.
+	 */
+	public static function headline( string $title ): string {
+		if ( mb_strlen( $title ) <= self::HEADLINE_MAX ) {
+			return $title;
+		}
+		$cut   = mb_substr( $title, 0, self::HEADLINE_MAX - 1 );
+		$space = mb_strrpos( $cut, ' ' );
+		return rtrim( false !== $space && $space > self::HEADLINE_MAX / 2 ? mb_substr( $cut, 0, $space ) : $cut, ' ,;:.-' ) . '…';
+	}
+
+	/**
+	 * Address of the published page about the author of a post without an account (AUTHOR_PAGE_META), '' without one.
+	 *
+	 * @param WP_Post $post Post.
+	 */
+	public static function author_page_url( WP_Post $post ): string {
+		$page = (int) get_post_meta( $post->ID, self::AUTHOR_PAGE_META, true );
+		return $page && 'page' === get_post_type( $page ) && 'publish' === get_post_status( $page ) ? (string) get_permalink( $page ) : '';
+	}
+
+	/**
+	 * The author link of a post whose author has no account and a page of their own (AUTHOR_PAGE_META) leads to that
+	 * page, in the byline and the author box as in the structured data. Runs on author_link.
+	 *
+	 * @param mixed $link    Address of the author archive.
+	 * @param mixed $user_id User ID.
+	 * @return mixed
+	 */
+	public static function author_link( $link, $user_id = 0 ) {
+		$post = get_post();
+		if ( ! $post || (int) $user_id !== (int) $post->post_author || '' === (string) get_post_meta( $post->ID, self::AUTHOR_NAME_META, true ) ) {
+			return $link;
+		}
+		$page = self::author_page_url( $post );
+		return '' !== $page ? $page : $link;
+	}
+
+	/**
+	 * The author of a post: the Person of a name without an account (AUTHOR_NAME_META) with the address of their page
+	 * (AUTHOR_PAGE_META) when there is one, else of its user.
+	 *
+	 * @param WP_Post $post Post.
+	 * @return array<string, mixed>
+	 */
+	private static function author( WP_Post $post ): array {
+		$name = self::text( (string) get_post_meta( $post->ID, self::AUTHOR_NAME_META, true ) );
+		$page = '' !== $name ? self::author_page_url( $post ) : '';
+		return '' !== $name ? array(
+			'@type' => 'Person',
+			'name'  => $name,
+		) + ( '' !== $page ? array( 'url' => $page ) : array() ) : self::person( (int) $post->post_author );
+	}
+
+	/**
+	 * The author name of a post that names an author without an account shows that name, as core/post-author-name and
+	 * the byline print it. Runs on get_the_author_display_name.
+	 *
+	 * @param mixed $name    Display name.
+	 * @param mixed $user_id User ID asked for, false for the author of the current post.
+	 * @return mixed
+	 */
+	public static function author_name( $name, $user_id = false ) {
+		$post = get_post();
+		if ( ! $post || ( $user_id && (int) $user_id !== (int) $post->post_author ) ) {
+			return $name;
+		}
+		$own = (string) get_post_meta( $post->ID, self::AUTHOR_NAME_META, true );
+		return '' !== $own ? $own : $name;
+	}
+
+	/**
+	 * Person with name, author page, biography and the website of the profile (sameAs) when there are some.
 	 *
 	 * @param int $user_id User ID.
-	 * @return array<string, string>
+	 * @return array<string, mixed>
 	 */
 	private static function person( int $user_id ): array {
 		$person      = array(
@@ -382,6 +502,10 @@ final class Schema {
 		$description = self::text( get_the_author_meta( 'description', $user_id ) );
 		if ( '' !== $description ) {
 			$person['description'] = $description;
+		}
+		$website = esc_url_raw( (string) get_the_author_meta( 'user_url', $user_id ) );
+		if ( '' !== $website ) {
+			$person['sameAs'] = array( $website );
 		}
 		return $person;
 	}

@@ -613,6 +613,33 @@ const FIELDS = [
 		type: 'text',
 	},
 	{
+		id: 'organization_founder',
+		label: __( 'Founder or owner', 'leitvia-studio' ),
+		description: __(
+			'The person who founded or owns the business, as search engines show it.',
+			'leitvia-studio'
+		),
+		type: 'text',
+	},
+	{
+		id: 'organization_copyright_since',
+		label: __( 'Copyright since', 'leitvia-studio' ),
+		description: __(
+			'First year of the copyright line in the footer, such as 2009. Leave it empty for the current year only.',
+			'leitvia-studio'
+		),
+		type: 'text',
+	},
+	{
+		id: 'organization_copyright_holder',
+		label: __( 'Copyright holder', 'leitvia-studio' ),
+		description: __(
+			'Name after the years in the copyright line of the footer.',
+			'leitvia-studio'
+		),
+		type: 'text',
+	},
+	{
 		id: 'organization_area_served',
 		label: __( 'Area served', 'leitvia-studio' ),
 		description: __( 'One town or region per line.', 'leitvia-studio' ),
@@ -667,6 +694,19 @@ const FIELDS = [
 		label: __( 'Publish a news sitemap for Google News', 'leitvia-studio' ),
 		description: __(
 			'Lists the news of the last two days at /news.xml and names it in robots.txt.',
+			'leitvia-studio'
+		),
+		type: 'boolean',
+		Edit: 'toggle',
+	},
+	{
+		id: 'title_site_name',
+		label: __(
+			'Add the site name to titles where it fits',
+			'leitvia-studio'
+		),
+		description: __(
+			'Search results show "Title | Site name" while the whole stays within 60 characters and the title does not name the site yet. Without an SEO plugin.',
 			'leitvia-studio'
 		),
 		type: 'boolean',
@@ -919,11 +959,15 @@ function DesignAndSearch( { form } ) {
 				'organization_email',
 				'organization_type',
 				'organization_founding_date',
+				'organization_founder',
+				'organization_copyright_since',
+				'organization_copyright_holder',
 				'organization_area_served',
 				'organization_opening_hours',
 				'organization_same_as',
 				'news_categories',
 				'news_sitemap',
+				'title_site_name',
 				'editorial_page',
 			] ) }
 			<More>

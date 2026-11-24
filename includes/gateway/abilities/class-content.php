@@ -16,6 +16,7 @@ use LeitviaStudio\Gateway\Packages;
 use LeitviaStudio\Gateway\Recipes;
 use LeitviaStudio\Gateway\Rejection;
 use LeitviaStudio\Gateway\Scope;
+use LeitviaStudio\Model\Entries;
 use LeitviaStudio\Model\Model;
 use LeitviaStudio\Model\Registrar;
 
@@ -49,6 +50,12 @@ final class Content {
 	 * Meta with the source URLs of a text.
 	 */
 	public const SOURCES_META = '_leitvia_sources';
+
+	/**
+	 * Meta of a page in its state: the page frame it was composed for, the hub page it belongs to and the service it
+	 * offers with its price (set-page-structure), so a change of them is hashed, packaged and rolled back like a title.
+	 */
+	public const PAGE_META = array( '_leitvia_page_frame', '_leitvia_hub', '_leitvia_service' );
 
 	/**
 	 * Most items per page of list-content and list-media.
@@ -136,6 +143,8 @@ final class Content {
 						'description' => __( 'Kind of a page.', 'leitvia-studio' ),
 					),
 					'author'         => self::author_schema(),
+					'author_name'    => self::author_name_schema(),
+					'author_page'    => self::author_page_schema(),
 					'terms'          => self::terms_schema(),
 					'fields'         => self::fields_schema(),
 					'rows'           => self::rows_schema(),
@@ -240,7 +249,7 @@ final class Content {
 		Abilities::read(
 			'leitvia/get-site-health',
 			__( 'Get site health', 'leitvia-studio' ),
-			__( 'Returns the versions of WordPress, PHP, the theme and the plugins and the updates WordPress knows of, read from its last update check; nothing is requested. Needs a user who may view the Site Health checks, usually an administrator, or the agent role.', 'leitvia-studio' ),
+			__( 'Returns the versions of WordPress, PHP, the theme and the plugins and the updates WordPress knows of, read from its last update check; nothing is requested. mcp says whether MCP clients reach the server of Leitvia Studio (ready), its address (url) and, when not, why (reason, such as the plugin MCP Adapter missing): report that to the person and go on over the REST API. Needs a user who may view the Site Health checks, usually an administrator, or the agent role.', 'leitvia-studio' ),
 			array(),
 			array( 'type' => 'object' ),
 			static fn() => self::health(),
@@ -285,6 +294,32 @@ final class Content {
 			'type'        => 'integer',
 			'minimum'     => 1,
 			'description' => __( 'User ID of the author, as author in leitvia/list-content shows it; the user must be able to edit this post type. Without it a new post belongs to the user who writes it. An author without a display name of their own shows as the name of the site, never as the login.', 'leitvia-studio' ),
+		);
+	}
+
+	/**
+	 * Schema of the name of an author without an account.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function author_name_schema(): array {
+		return array(
+			'type'        => 'string',
+			'maxLength'   => 100,
+			'description' => __( 'Name of an author without an account here, for example from a migration: the post shows it as its author name and in its structured data (Person), and no user is created. Empty removes it, then the post shows its user again.', 'leitvia-studio' ),
+		);
+	}
+
+	/**
+	 * Schema of the page about an author without an account.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function author_page_schema(): array {
+		return array(
+			'type'        => 'integer',
+			'minimum'     => 0,
+			'description' => __( 'ID of a published page about the author of author_name, such as an about or team page: the author name links to it and the structured data (Person) names it as url, which Google News asks for. 0 removes it.', 'leitvia-studio' ),
 		);
 	}
 
@@ -564,13 +599,27 @@ final class Content {
 			}
 			$out[] = $values;
 		}
+		// The same checks as rows saved in the editor (Entries::invalid()), such as a weekday declared unique.
+		$error = Entries::invalid(
+			array_map(
+				static fn( array $row ): array => array(
+					'title' => $row['title'],
+					'meta'  => $row,
+				),
+				$out
+			),
+			$repeater
+		);
+		if ( '' !== $error ) {
+			return Block_Edit::invalid( 'rows', $error, $target + array( 'repeater' => $key ), 'leitvia/get-content-model' );
+		}
 		return $out;
 	}
 
 	/**
 	 * Part of the state of a post of a content type: post_date, post_author, terms by taxonomy (IDs), under meta_input
-	 * the featured image, the template, the fields of the content model and the SEO meta update-seo writes (Seo::keys()),
-	 * and the rows of its repeaters under rows. Empty for other post types.
+	 * the featured image, the template, the fields of the content model, the SEO meta update-seo writes (Seo::keys()),
+	 * for a page PAGE_META, and the rows of its repeaters under rows. Empty for other post types.
 	 *
 	 * @param int    $id   Post ID.
 	 * @param string $type Post type.
@@ -594,8 +643,28 @@ final class Content {
 			$state['meta_input']['_thumbnail_id'] = (int) get_post_thumbnail_id( $id );
 		}
 		$state['meta_input']['_wp_page_template'] = (string) get_post_meta( $id, '_wp_page_template', true );
-		foreach ( array_merge( array_keys( self::fields( $type ) ), Seo::keys() ) as $key ) {
+		// The name of an author without an account; Hashes leaves it out while it is empty, so the hash of every other
+		// post stays as it was.
+		$state['meta_input'][ \LeitviaStudio\News\Schema::AUTHOR_NAME_META ] = (string) get_post_meta( $id, \LeitviaStudio\News\Schema::AUTHOR_NAME_META, true );
+		$state['meta_input'][ \LeitviaStudio\News\Schema::AUTHOR_PAGE_META ] = (string) get_post_meta( $id, \LeitviaStudio\News\Schema::AUTHOR_PAGE_META, true );
+		// The lead symbol of a page and the hub of a post (set-page-structure icon and hub); Hashes leaves them out while
+		// they are empty, so the hash of every other page and post stays as it was.
+		if ( 'page' === $type ) {
+			$state['meta_input'][ \LeitviaStudio\Seo\Cluster::ICON_META ] = (string) get_post_meta( $id, \LeitviaStudio\Seo\Cluster::ICON_META, true );
+		} elseif ( 'post' === $type ) {
+			$state['meta_input'][ \LeitviaStudio\Seo\Cluster::HUB_META ] = (string) get_post_meta( $id, \LeitviaStudio\Seo\Cluster::HUB_META, true );
+		}
+		foreach ( array_merge( array_keys( self::fields( $type ) ), Seo::keys(), 'page' === $type ? self::PAGE_META : array() ) as $key ) {
 			$state['meta_input'][ $key ] = get_post_meta( $id, $key, true );
+		}
+		if ( 'page' === $type ) {
+			// The offerings of an add-on a page names (set-page-structure offerings); Hashes leaves them out while they
+			// are empty, so the hash of every other page stays as it was.
+			$state['meta_input'][ \LeitviaStudio\Seo\Cluster::OFFERINGS_META ] = get_post_meta( $id, \LeitviaStudio\Seo\Cluster::OFFERINGS_META, true );
+		}
+		if ( 'page' === $type ) {
+			// The topic of the news of a page (set-page-structure news); not counted while empty, as offerings.
+			$state['meta_input'][ \LeitviaStudio\Seo\Related_News::META ] = get_post_meta( $id, \LeitviaStudio\Seo\Related_News::META, true );
 		}
 		foreach ( self::repeaters( $type ) as $key => $repeater ) {
 			$state['rows'][ $key ] = self::rows( $id, $repeater );
@@ -605,7 +674,9 @@ final class Content {
 
 	/**
 	 * Fields of a state for wp_insert_post(): without terms and rows, without empty meta the post does not have yet, with
-	 * post_date_gmt when the date changes, so a draft keeps the date it was given.
+	 * post_date_gmt when the date changes, so a draft keeps the date it was given. 0 in a number or integer field of the
+	 * content model is a value (a price of 0 is free), not empty; a state from a change package carries it as 0 even
+	 * when it was sent as 0.0, since JSON drops the fraction.
 	 *
 	 * @param int                  $id    Post ID, 0 for a new post.
 	 * @param array<string, mixed> $state State.
@@ -613,7 +684,12 @@ final class Content {
 	 */
 	public static function prepare( int $id, array $state ): array {
 		unset( $state['terms'], $state['rows'] );
+		$type    = (string) ( $state['post_type'] ?? get_post_type( $id ) );
+		$numbers = array_keys( array_filter( self::fields( $type ), static fn( array $field ): bool => in_array( $field['type'] ?? '', array( 'number', 'integer' ), true ) ) );
 		foreach ( (array) ( $state['meta_input'] ?? array() ) as $key => $value ) {
+			if ( is_numeric( $value ) && in_array( (string) $key, $numbers, true ) ) {
+				continue;
+			}
 			if ( in_array( $value, array( '', 0, null, array() ), true ) && ! ( $id && metadata_exists( 'post', $id, (string) $key ) ) ) {
 				unset( $state['meta_input'][ $key ] );
 			}
@@ -696,6 +772,16 @@ final class Content {
 				return $author;
 			}
 			$state['post_author'] = $author;
+		}
+		if ( isset( $input['author_name'] ) ) {
+			$state['meta_input'][ \LeitviaStudio\News\Schema::AUTHOR_NAME_META ] = sanitize_text_field( (string) $input['author_name'] );
+		}
+		if ( isset( $input['author_page'] ) ) {
+			$page = (int) $input['author_page'];
+			if ( $page && ( 'page' !== get_post_type( $page ) || 'publish' !== get_post_status( $page ) ) ) {
+				return Block_Edit::invalid( 'author_page', __( 'The author page is a published page.', 'leitvia-studio' ), $target + array( 'author_page' => $page ), 'leitvia/list-content' );
+			}
+			$state['meta_input'][ \LeitviaStudio\News\Schema::AUTHOR_PAGE_META ] = $page ? $page : '';
 		}
 		foreach ( (array) ( $input['terms'] ?? array() ) as $taxonomy => $values ) {
 			$terms = self::terms( (string) $taxonomy, (array) $values, $state, $target );
@@ -1299,6 +1385,9 @@ final class Content {
 			),
 			'plugins'   => $plugins,
 			'checked'   => is_object( $plugins_update ) && isset( $plugins_update->last_checked ) ? gmdate( 'Y-m-d H:i:s', (int) $plugins_update->last_checked ) : null,
+			// Whether MCP clients reach the server leitvia, why not, and its address: an agent that came in over REST
+			// reports a missing adapter to the person instead of trying the endpoint.
+			'mcp'       => \LeitviaStudio\Gateway\Mcp::status(),
 		);
 	}
 

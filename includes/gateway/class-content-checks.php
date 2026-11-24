@@ -216,8 +216,8 @@ final class Content_Checks {
 	}
 
 	/**
-	 * Check leitvia/link-text: no empty links, no vague link texts without an accessible name, no href="#" or empty
-	 * href.
+	 * Check leitvia/link-text: no empty links, no vague link texts without an accessible name, no href="#", no empty
+	 * href and no link without href (a sample link of a pattern).
 	 *
 	 * @param string               $content Block markup.
 	 * @param array<string, mixed> $context Context.
@@ -241,6 +241,9 @@ final class Content_Checks {
 					$findings[] = self::finding( 'leitvia/link-text', 'error', $id, __( 'The link points to "#" and goes nowhere.', 'leitvia-studio' ), __( 'Link to the real target, or use a button block for an action.', 'leitvia-studio' ) );
 				} elseif ( true === $href || ( is_string( $href ) && '' === trim( $href ) ) ) {
 					$findings[] = self::finding( 'leitvia/link-text', 'error', $id, __( 'The link has an empty address and goes nowhere.', 'leitvia-studio' ), __( 'Link to the real target, or use a button block for an action.', 'leitvia-studio' ) );
+				} elseif ( null === $href ) {
+					// The sample links and buttons of the theme patterns have no address (theme 1.2.59 and later).
+					$findings[] = self::finding( 'leitvia/link-text', 'error', $id, __( 'The link has no address yet, it is a sample link of the pattern.', 'leitvia-studio' ), __( 'Link to the real target, or use a button block for an action.', 'leitvia-studio' ) );
 				}
 				if ( '' !== $label ) {
 					continue;
@@ -492,7 +495,7 @@ final class Content_Checks {
 	/**
 	 * Ids a link may point to that the template gives the page, not the content.
 	 */
-	public const PAGE_IDS = array( 'top', 'main', 'content', 'wp--skip-link--target', 'comments', 'respond' );
+	public const PAGE_IDS = array( 'top', 'main', 'content', 'wp--skip-link--target', 'comments', 'respond', 'leitvia-consent' );
 
 	/**
 	 * Check leitvia/anchors: a link to #anchor has to find its anchor in the part of the post it stands in. In a post
@@ -1401,6 +1404,32 @@ final class Content_Checks {
 			return true;
 		}
 		return (bool) preg_match( '/^\S+\.(?:jpe?g|png|gif|webp|avif|svg|heic)$/', $alt );
+	}
+
+	/**
+	 * Findings with place, a readable name of their block beside its ID: the block type and the start of its text, or
+	 * the file of its image, so a finding at p:9 says which block that is.
+	 *
+	 * @param list<array<string, mixed>> $findings Findings.
+	 * @param string                     $content  Block markup the IDs belong to.
+	 * @return list<array<string, mixed>>
+	 */
+	public static function places( array $findings, string $content ): array {
+		$labels = array();
+		foreach ( '' === $content ? array() : self::walk( $content ) as [ $block, $id ] ) {
+			$html          = self::html( $block );
+			$text          = trim( (string) preg_replace( '/\s+/u', ' ', wp_strip_all_tags( $html ) ) );
+			$file          = preg_match( '/<img[^>]+src="([^"]+)"/', $html, $m ) ? wp_basename( (string) wp_parse_url( $m[1], PHP_URL_PATH ) ) : '';
+			$what          = '' !== $text ? '"' . mb_substr( $text, 0, 60 ) . ( mb_strlen( $text ) > 60 ? '…' : '' ) . '"' : $file;
+			$labels[ $id ] = trim( (string) $block['blockName'] . ' ' . $what );
+		}
+		foreach ( $findings as &$finding ) {
+			if ( isset( $labels[ (string) ( $finding['block'] ?? '' ) ] ) ) {
+				$finding['place'] = $labels[ (string) $finding['block'] ];
+			}
+		}
+		unset( $finding );
+		return $findings;
 	}
 
 	/**
