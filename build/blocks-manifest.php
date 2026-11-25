@@ -1354,7 +1354,7 @@ return array(
 			'core/navigation'
 		),
 		'icon' => 'layout',
-		'description' => 'A menu item that opens a large panel. The panel is a template part in the area Mega menu, designed in the Site Editor. Without JavaScript the item is a plain link.',
+		'description' => 'A menu item that links to an overview page and opens a large panel beside it. The panel is a template part in the area Mega menu. Without JavaScript the panel links stay in the page and open with the focus.',
 		'keywords' => array(
 			'menu',
 			'navigation',
@@ -1376,6 +1376,10 @@ return array(
 				'default' => ''
 			),
 			'description' => array(
+				'type' => 'string',
+				'default' => ''
+			),
+			'icon' => array(
 				'type' => 'string',
 				'default' => ''
 			)
