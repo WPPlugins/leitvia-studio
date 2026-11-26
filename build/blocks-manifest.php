@@ -955,6 +955,16 @@ return array(
 			'url' => array(
 				'type' => 'string',
 				'default' => ''
+			),
+			'size' => array(
+				'type' => 'string',
+				'enum' => array(
+					'',
+					'large',
+					'x-large',
+					'xx-large'
+				),
+				'default' => ''
 			)
 		),
 		'supports' => array(
@@ -1310,6 +1320,25 @@ return array(
 			'spacing' => array(
 				'margin' => true,
 				'padding' => true
+			),
+			'typography' => array(
+				'fontSize' => true,
+				'__experimentalFontFamily' => true
+			)
+		),
+		'styles' => array(
+			array(
+				'name' => 'default',
+				'label' => 'Plain',
+				'isDefault' => true
+			),
+			array(
+				'name' => 'lines',
+				'label' => 'Between lines'
+			),
+			array(
+				'name' => 'lines-caps',
+				'label' => 'Between lines, capitals'
 			)
 		),
 		'example' => array(
@@ -2063,6 +2092,17 @@ return array(
 		),
 		'usesContext' => array(
 			'postId'
+		),
+		'styles' => array(
+			array(
+				'name' => 'default',
+				'label' => 'Default',
+				'isDefault' => true
+			),
+			array(
+				'name' => 'lines',
+				'label' => 'Lines'
+			)
 		),
 		'supports' => array(
 			'anchor' => true,
