@@ -422,7 +422,7 @@ return array(
 		'title' => 'Embed behind consent',
 		'category' => 'leitvia',
 		'icon' => 'shield',
-		'description' => 'Content of another provider in an iframe, such as a configurator or a booking tool, that loads only after the visitor agrees.',
+		'description' => 'Content of another provider in an iframe, such as a configurator or a booking tool, or a video or audio file of another host, that loads only after the visitor agrees.',
 		'keywords' => array(
 			'iframe',
 			'embed',
@@ -1307,7 +1307,8 @@ return array(
 		),
 		'textdomain' => 'leitvia-studio',
 		'allowedBlocks' => array(
-			'core/list'
+			'core/list',
+			'core/image'
 		),
 		'supports' => array(
 			'anchor' => true,

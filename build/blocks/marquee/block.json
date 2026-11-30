@@ -14,7 +14,8 @@
   ],
   "textdomain": "leitvia-studio",
   "allowedBlocks": [
-    "core/list"
+    "core/list",
+    "core/image"
   ],
   "supports": {
     "anchor": true,
